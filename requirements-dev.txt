@@ -2,4 +2,4 @@ black==25.9.0
 homeassistant
 isort==7.0.0
 pyglowmarkt==0.5.6
-pylint==3.3.8
+pylint==4.0.4
