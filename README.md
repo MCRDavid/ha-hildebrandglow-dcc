@@ -71,6 +71,22 @@ The usage and cost sensors will still show the previous day's data until shortly
 
 *The standing charge and rate sensors are disabled by default as they are less commonly used. Before enabling them, ensure the data is visible in the Bright app, or the Integration will cause errors.
 
+### Export (solar and battery)
+
+If your Glow account has export data for your electricity meter (check the Bright app), the integration also adds these to the electricity meter:
+
+- Export (Today) - Electricity exported to the grid today (kWh)
+- Reactive import (Today) and Reactive export (Today)* - Reactive energy (kvarh), disabled by default
+
+### Lifetime sensors
+
+Each electricity and gas meter also gets a Usage (cumulative rolling) sensor, and export gets an Export (cumulative rolling) sensor. These keep adding up and never reset at midnight, so they behave like a meter reading and are the best sensors to use in the Energy dashboard (Grid consumption, Return to grid and Gas consumption).
+
+- They start counting from the day before they are first added, so they will not match the reading on your meter.
+- Yesterday's figure keeps updating throughout today, so readings that reach the DCC late are still counted.
+- They are kept across restarts. If Home Assistant is offline, missed days are filled in for up to 7 days.
+- Each one makes one extra API call per data refresh.
+
 If the data being shown is wrong, check the Bright app first. If it is also wrong there, you will need to contact your supplier and tell them to fix the data being provided to DCC Other Users, as Bright is one of these.
 
 ## Integration Settings
