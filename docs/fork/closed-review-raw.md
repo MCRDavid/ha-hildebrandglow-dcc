@@ -1,6 +1,6 @@
 # Raw notes: closed upstream items (working file)
 
-Source: api.github.com/repos/jonandel/ha-hildebrandglow-dcc/issues?state=closed (page 1, newest first), fetched 2026-12-04.
+Source: api.github.com/repos/jonandel/ha-hildebrandglow-dcc/issues?state=closed (newest first), fetched 2026-12-04.
 
 - #86 issue Gas usage 0 kWh, RuntimeError "Request failed" in glowmarkt get_readings. Closed completed 2026-10-31. 1 comment.
 - #78 PR AndrewTapp: export & reactive daily sensors; Usage (today) to TOTAL; v1.5.0. Closed unmerged 2026-11-23. 6 comments.
