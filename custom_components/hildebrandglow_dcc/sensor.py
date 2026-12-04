@@ -10,8 +10,7 @@ from datetime import date, datetime, timedelta
 import logging
 from typing import Any
 
-import requests
-from requests.exceptions import ConnectionError, HTTPError, Timeout
+from requests.exceptions import RequestException
 
 from homeassistant.components.sensor import (
     RestoreSensor,
@@ -76,6 +75,47 @@ CATCHUP_TOLERANCE = timedelta(seconds=30)
 # every hour now that Cost (today) reads the tariff for the standing charge.
 _NO_TARIFF_WARNED: set[str] = set()
 
+# Where Hildebrand announces Glowmarkt outages. They have no status page.
+GLOWMARKT_FORUM = "https://forum.glowmarkt.com"
+
+
+def is_glowmarkt_failure(ex: BaseException) -> bool:
+    """Return whether an error came from Glowmarkt or the network, not from us.
+
+    pyglowmarkt raises a bare RuntimeError("Request failed") for any reply
+    other than 200, and lets requests' Timeout and ConnectionError through.
+    """
+    if isinstance(ex, RequestException):
+        return True
+    return isinstance(ex, RuntimeError) and str(ex) == "Request failed"
+
+
+def glowmarkt_update_failed(ex: BaseException, what: str, resource) -> UpdateFailed:
+    """Describe a Glowmarkt failure as a one-line UpdateFailed.
+
+    The coordinator logs it once, without a traceback, marks the sensors
+    unavailable and logs again when Glowmarkt recovers.
+    """
+    return UpdateFailed(
+        f"Glowmarkt did not return {what} for {resource.classifier} ({ex}). "
+        "This is usually a problem at Glowmarkt and clears by itself. If the "
+        "Bright app has no data either, see the Glowmarkt forum for outages: "
+        f"{GLOWMARKT_FORUM}"
+    )
+
+
+def tariff_value(tariff, name: str) -> float | None:
+    """Return a tariff value (rate or standing_charge) in pounds, if Glowmarkt sent it.
+
+    Glowmarkt sometimes sends a tariff without a rate or standing charge
+    (upstream issue #60), so a missing or empty value is None, not an error.
+    """
+    try:
+        pence = float(getattr(tariff.current_rates, name).value)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return pence / 100
+
 
 @dataclass
 class DailyTotal:
@@ -119,25 +159,15 @@ class DataCoordinator(DataUpdateCoordinator):
             "DataCoordinator updating for resource %s", self.resource.classifier
         )
         try:
-            value = await daily_data(
+            # None (no readings yet today) keeps the previous state.
+            return await daily_data(
                 self.hass, self.resource, catchup=self._catchup_due()
             )
-            # If value is None, do not raise an exception,
-            # which allows the coordinator to keep its previous state.
-            if value is None:
-                return None
-            return value
-        except HTTPError as ex:
-            raise UpdateFailed(
-                f"HTTP Error fetching daily data: {ex}, Status Code: {ex.response.status_code}"
-            ) from ex
-        except Timeout as ex:
-            raise UpdateFailed(f"Timeout fetching daily data: {ex}") from ex
-        except ConnectionError as ex:
-            raise UpdateFailed(f"Connection error fetching daily data: {ex}") from ex
         except Exception as ex:
-            _LOGGER.exception("Unexpected exception fetching daily data: %s", ex)
-            raise UpdateFailed(f"Unknown error fetching daily data: {ex}") from ex
+            if is_glowmarkt_failure(ex):
+                raise glowmarkt_update_failed(ex, "readings", self.resource) from ex
+            # Anything else is a bug here: the coordinator logs the traceback.
+            raise
 
 
 class TariffCoordinator(DataUpdateCoordinator):
@@ -167,19 +197,12 @@ class TariffCoordinator(DataUpdateCoordinator):
                     f"No tariff data received for {self.resource.classifier}"
                 )
             return tariff
-        except HTTPError as ex:
-            _LOGGER.error(
-                "HTTP Error fetching tariff data for %s: %s, Status Code: %s",
-                self.resource.classifier,
-                ex,
-                ex.response.status_code,
-            )
-            raise UpdateFailed(f"Failed to fetch tariff data: {ex}") from ex
+        except UpdateFailed:
+            raise
         except Exception as ex:
-            _LOGGER.exception(
-                "Error fetching tariff data for %s: %s", self.resource.classifier, ex
-            )
-            raise UpdateFailed(f"Failed to fetch tariff data: {ex}") from ex
+            if is_glowmarkt_failure(ex):
+                raise glowmarkt_update_failed(ex, "the tariff", self.resource) from ex
+            raise
 
 
 class LifetimeCoordinator(DataUpdateCoordinator):
@@ -217,17 +240,12 @@ class LifetimeCoordinator(DataUpdateCoordinator):
             )
         try:
             return await lifetime_data(self.hass, self.resource, start)
-        except HTTPError as ex:
-            raise UpdateFailed(
-                f"HTTP Error fetching lifetime data: {ex}, Status Code: {ex.response.status_code}"
-            ) from ex
-        except Timeout as ex:
-            raise UpdateFailed(f"Timeout fetching lifetime data: {ex}") from ex
-        except ConnectionError as ex:
-            raise UpdateFailed(f"Connection error fetching lifetime data: {ex}") from ex
         except Exception as ex:
-            _LOGGER.exception("Unexpected exception fetching lifetime data: %s", ex)
-            raise UpdateFailed(f"Unknown error fetching lifetime data: {ex}") from ex
+            if is_glowmarkt_failure(ex):
+                raise glowmarkt_update_failed(
+                    ex, "lifetime readings", self.resource
+                ) from ex
+            raise
 
 
 # --- HELPER FUNCTIONS ---
@@ -271,69 +289,50 @@ async def daily_data(
                 "Successful GET to https://api.glowmarkt.com/api/v0-1/resource/%s/catchup",
                 resource.id,
             )
-        except HTTPError as ex:
-            _LOGGER.error(
-                "HTTP Error: %s, Status Code: %s", ex, ex.response.status_code
-            )
-        except Timeout as ex:
-            _LOGGER.error("Timeout: %s", ex)
-        except ConnectionError as ex:
-            _LOGGER.error("Cannot connect: %s", ex)
         except Exception as ex:  # pylint: disable=broad-except
-            _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
+            # The catch-up is optional: the readings below still show what
+            # Glowmarkt has, and if Glowmarkt is down that request reports it.
+            if is_glowmarkt_failure(ex):
+                _LOGGER.debug("Catch-up for %s failed: %s", resource.classifier, ex)
+            else:
+                _LOGGER.exception(
+                    "Unexpected error asking Glowmarkt to catch up %s",
+                    resource.classifier,
+                )
     # pyglowmarkt converts aware datetimes to UTC and always queries with offset=0.
     # Local midnight is used directly: deriving it from the UTC date gave
     # yesterday's midnight between 00:00 and 01:00 during BST.
     t_from = dt_util.start_of_local_day(now)
     t_to = now.replace(second=0, microsecond=0)
 
-    try:
-        _LOGGER.debug(
-            "Get readings from %s to %s for %s when now= %s",
-            t_from,
-            t_to,
-            resource.classifier,
-            now,
-        )
-        # Sum half-hourly readings rather than asking for a P1D total: P1D cost
-        # buckets include the daily standing charge once for every UTC day the
-        # range touches, so during BST "today" included two standing charges.
-        # Approach from PR #85 by jameshoweee.
-        readings = await hass.async_add_executor_job(
-            resource.get_readings, t_from, t_to, "PT30M", "sum"
-        )
-        _LOGGER.debug("Successfully got daily usage for resource id %s", resource.id)
-        _LOGGER.debug(
-            "Readings for %s has %s entries", resource.classifier, len(readings)
-        )
-        if not readings:
-            _LOGGER.debug("nothing returned")
-            return None
-        total = sum(
-            reading[1].value
-            for reading in readings
-            if reading[1] is not None and reading[1].value is not None
-        )
-        _LOGGER.debug(
-            "%s summed %d readings = %s", resource.classifier, len(readings), total
-        )
-        return DailyTotal(value=total, start=t_from)
-    except HTTPError as ex:
-        _LOGGER.error(
-            "HTTP Error fetching daily data: %s, Status Code: %s",
-            ex,
-            ex.response.status_code,
-        )
+    _LOGGER.debug(
+        "Get readings from %s to %s for %s when now= %s",
+        t_from,
+        t_to,
+        resource.classifier,
+        now,
+    )
+    # Sum half-hourly readings rather than asking for a P1D total: P1D cost
+    # buckets include the daily standing charge once for every UTC day the
+    # range touches, so during BST "today" included two standing charges.
+    # Approach from PR #85 by jameshoweee.
+    readings = await hass.async_add_executor_job(
+        resource.get_readings, t_from, t_to, "PT30M", "sum"
+    )
+    _LOGGER.debug("Successfully got daily usage for resource id %s", resource.id)
+    _LOGGER.debug("Readings for %s has %s entries", resource.classifier, len(readings))
+    if not readings:
+        _LOGGER.debug("nothing returned")
         return None
-    except Timeout as ex:
-        _LOGGER.error("Timeout: %s", ex)
-        return None
-    except ConnectionError as ex:
-        _LOGGER.error("Cannot connect: %s", ex)
-        return None
-    except Exception as ex:
-        _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
-        return None
+    total = sum(
+        reading[1].value
+        for reading in readings
+        if reading[1] is not None and reading[1].value is not None
+    )
+    _LOGGER.debug(
+        "%s summed %d readings = %s", resource.classifier, len(readings), total
+    )
+    return DailyTotal(value=total, start=t_from)
 
 
 async def lifetime_data(hass: HomeAssistant, resource, start: date) -> dict:
@@ -384,31 +383,6 @@ async def tariff_data(hass: HomeAssistant, resource):
             "No tariff data found for %s meter (id: %s), so Cost (today) will not include the standing charge. If you don't see tariff data for this meter in the Bright app, please disable the associated rate and standing charge sensors",
             supply,
             resource.id,
-        )
-        return None
-    except HTTPError as ex:
-        _LOGGER.error(
-            "HTTP Error fetching tariff data for %s: %s, Status Code: %s",
-            resource.classifier,
-            ex,
-            ex.response.status_code,
-        )
-        return None
-    except Timeout as ex:
-        _LOGGER.error(
-            "Timeout fetching tariff data for %s: %s", resource.classifier, ex
-        )
-        return None
-    except ConnectionError as ex:
-        _LOGGER.error(
-            "Connection error fetching tariff data for %s: %s", resource.classifier, ex
-        )
-        return None
-    except Exception as ex:
-        _LOGGER.exception(
-            "Unexpected exception fetching tariff data for %s: %s. Please open an issue",
-            resource.classifier,
-            ex,
         )
         return None
 
@@ -542,13 +516,7 @@ class Cost(GlowDCCSensor):
         """Return today's standing charge in GBP, if the tariff is known."""
         if self.tariff_coordinator is None or not self.tariff_coordinator.data:
             return None
-        try:
-            pence = float(
-                self.tariff_coordinator.data.current_rates.standing_charge.value
-            )
-        except (AttributeError, TypeError, ValueError):
-            return None
-        return pence / 100
+        return tariff_value(self.tariff_coordinator.data, "standing_charge")
 
     @callback
     def _update_native_value(self, data: DailyTotal) -> None:
@@ -818,11 +786,14 @@ class Standing(CoordinatorEntity, SensorEntity):
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         if self.coordinator.data:
-            value = (
-                float(self.coordinator.data.current_rates.standing_charge.value) / 100
-            )
-            self._attr_native_value = round(value, 4)
+            value = tariff_value(self.coordinator.data, "standing_charge")
+            self._attr_native_value = None if value is None else round(value, 4)
             self.async_write_ha_state()
+
+    @property
+    def available(self) -> bool:
+        """Unavailable when Glowmarkt's tariff has no standing charge."""
+        return super().available and self._attr_native_value is not None
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -865,9 +836,14 @@ class Rate(CoordinatorEntity, SensorEntity):
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         if self.coordinator.data:
-            value = float(self.coordinator.data.current_rates.rate.value) / 100
-            self._attr_native_value = round(value, 4)
+            value = tariff_value(self.coordinator.data, "rate")
+            self._attr_native_value = None if value is None else round(value, 4)
             self.async_write_ha_state()
+
+    @property
+    def available(self) -> bool:
+        """Unavailable when Glowmarkt's tariff has no unit rate."""
+        return super().available and self._attr_native_value is not None
 
     @property
     def device_info(self) -> DeviceInfo:

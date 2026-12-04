@@ -2,7 +2,8 @@
 
 pyglowmarkt raises a bare RuntimeError when Glowmarkt answers with an error,
 and lets requests' Timeout and ConnectionError through. Each must leave the
-sensors in a sensible state: keep the last value, or mark them unavailable.
+sensors in a sensible state: Glowmarkt failures mark them unavailable with a
+one-line message (no traceback), and real bugs still reach the coordinator.
 """
 
 from types import SimpleNamespace
@@ -61,13 +62,52 @@ async def test_failed_catchup_still_reads(hass: HomeAssistant, error) -> None:
 
 
 @pytest.mark.parametrize("error", ERRORS)
-async def test_failed_readings_keep_last_value(hass: HomeAssistant, error) -> None:
-    """A failed read returns None, so the coordinator keeps its last value."""
-    resource = Resource(readings=error)
-    assert await sensor.daily_data(hass, resource, catchup=False) is None
-    coordinator = sensor.DataCoordinator(hass, resource, 15)
-    # pylint: disable-next=protected-access
-    assert await coordinator._async_update_data() is None
+async def test_failed_readings_are_reported_as_glowmarkt(
+    hass: HomeAssistant, error, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed read marks the sensors unavailable, blaming Glowmarkt, no traceback."""
+    coordinator = sensor.DataCoordinator(hass, Resource(readings=error), 15)
+    with pytest.raises(UpdateFailed, match="Glowmarkt did not return readings"):
+        await coordinator._async_update_data()  # pylint: disable=protected-access
+    assert "Traceback" not in caplog.text
+    assert "open an issue" not in caplog.text
+
+
+async def test_failed_catchup_logs_quietly(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Glowmarkt catch-up failure is a debug line, not an error with a traceback."""
+    await sensor.daily_data(hass, Resource(catchup=RuntimeError("Request failed")))
+    assert not [r for r in caplog.records if r.levelname in ("ERROR", "WARNING")]
+
+
+async def test_catchup_bug_is_logged_but_reads(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A bug in the catch-up is logged with its traceback, and readings still load."""
+    total = await sensor.daily_data(hass, Resource(catchup=KeyError("x")))
+    assert total.value == 1.5
+    assert "Unexpected error asking Glowmarkt to catch up" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("Period PT5M not known"), KeyError("x"), TypeError("x")]
+)
+def test_not_glowmarkt_failures(error) -> None:
+    """Only pyglowmarkt's request failure and network errors count as Glowmarkt's."""
+    assert not sensor.is_glowmarkt_failure(error)
+
+
+@pytest.mark.parametrize("error", [KeyError("x"), TypeError("x")])
+async def test_bugs_reach_the_coordinator(hass: HomeAssistant, error) -> None:
+    """Our own bugs are not dressed up as Glowmarkt outages."""
+    for coordinator in (
+        sensor.DataCoordinator(hass, Resource(readings=error), 15),
+        sensor.TariffCoordinator(hass, Resource(tariff=error), 60),
+        sensor.LifetimeCoordinator(hass, Resource(readings=error), 15),
+    ):
+        with pytest.raises(type(error)):
+            await coordinator._async_update_data()  # pylint: disable=protected-access
 
 
 async def test_no_readings_yet(hass: HomeAssistant) -> None:
@@ -77,38 +117,19 @@ async def test_no_readings_yet(hass: HomeAssistant) -> None:
 
 
 @pytest.mark.parametrize("error", ERRORS)
-async def test_daily_coordinator_fails_on_unexpected_errors(
-    hass: HomeAssistant, error
-) -> None:
-    """Errors that reach the coordinator mark its sensors unavailable."""
-    coordinator = sensor.DataCoordinator(hass, Resource(), 15)
-    with (
-        patch.object(sensor, "daily_data", side_effect=error),
-        pytest.raises(UpdateFailed),
-    ):
-        await coordinator._async_update_data()  # pylint: disable=protected-access
-
-
-@pytest.mark.parametrize("error", ERRORS)
 async def test_tariff_errors(hass: HomeAssistant, error) -> None:
-    """A failed tariff read returns None and the coordinator reports a failure."""
-    resource = Resource(tariff=error)
-    assert await sensor.tariff_data(hass, resource) is None
-    coordinator = sensor.TariffCoordinator(hass, resource, 60)
-    with pytest.raises(UpdateFailed):
+    """A failed tariff read is reported as a Glowmarkt failure."""
+    coordinator = sensor.TariffCoordinator(hass, Resource(tariff=error), 60)
+    with pytest.raises(UpdateFailed, match="Glowmarkt did not return the tariff"):
         await coordinator._async_update_data()  # pylint: disable=protected-access
 
 
-@pytest.mark.parametrize("error", ERRORS)
-async def test_tariff_coordinator_fails_on_unexpected_errors(
-    hass: HomeAssistant, error
-) -> None:
-    """Errors that reach the tariff coordinator become UpdateFailed."""
-    coordinator = sensor.TariffCoordinator(hass, Resource(), 60)
-    with (
-        patch.object(sensor, "tariff_data", side_effect=error),
-        pytest.raises(UpdateFailed),
-    ):
+async def test_meter_without_tariff_fails_update(hass: HomeAssistant) -> None:
+    """A meter with no tariff at all leaves the tariff sensors unavailable."""
+    resource = Resource(tariff=UnboundLocalError("tariff"))
+    resource.id = "no-tariff-meter-2"
+    coordinator = sensor.TariffCoordinator(hass, resource, 60)
+    with pytest.raises(UpdateFailed, match="No tariff data"):
         await coordinator._async_update_data()  # pylint: disable=protected-access
 
 
@@ -128,7 +149,7 @@ async def test_missing_tariff_warns_once(
 async def test_lifetime_coordinator_errors(hass: HomeAssistant, error) -> None:
     """A failed lifetime read marks the lifetime sensor's data as failed."""
     coordinator = sensor.LifetimeCoordinator(hass, Resource(readings=error), 15)
-    with pytest.raises(UpdateFailed):
+    with pytest.raises(UpdateFailed, match="Glowmarkt did not return"):
         await coordinator._async_update_data()  # pylint: disable=protected-access
 
 
@@ -154,3 +175,29 @@ async def test_standing_charge_and_rate_in_pounds(hass: HomeAssistant) -> None:
             entity._handle_coordinator_update()  # pylint: disable=protected-access
     assert standing.native_value == 0.4471
     assert rate.native_value == 0.249
+
+
+@pytest.mark.parametrize(
+    "rates",
+    [
+        SimpleNamespace(standing_charge=SimpleNamespace(value=None), rate=None),
+        SimpleNamespace(),
+        SimpleNamespace(
+            standing_charge=SimpleNamespace(value=""),
+            rate=SimpleNamespace(value=None),
+        ),
+    ],
+)
+async def test_missing_rate_makes_tariff_sensors_unavailable(
+    hass: HomeAssistant, rates
+) -> None:
+    """Glowmarkt stopped sending a rate (upstream #60): unavailable, not a TypeError."""
+    coordinator = sensor.TariffCoordinator(hass, Resource(), 60)
+    coordinator.data = SimpleNamespace(current_rates=rates)
+    virtual_entity = SimpleNamespace(id="ve-1", name=None)
+    for cls in (sensor.Standing, sensor.Rate):
+        entity = cls(coordinator, Resource(), virtual_entity)
+        with patch.object(entity, "async_write_ha_state"):
+            entity._handle_coordinator_update()  # pylint: disable=protected-access
+        assert entity.native_value is None
+        assert entity.available is False
