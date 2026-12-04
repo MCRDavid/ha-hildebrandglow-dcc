@@ -1,7 +1,8 @@
 {
     "config": {
         "abort": {
-            "already_configured": "Account is already configured"
+            "already_configured": "Account is already configured",
+            "reauth_successful": "Re-authentication was successful"
         },
         "error": {
             "cannot_connect": "Failed to connect",
@@ -18,6 +19,16 @@
                 "description": "Sign in with the email address and password you use for the Bright app.",
                 "data_description": {
                     "username": "The email address of your Bright app account.",
+                    "password": "The password of your Bright app account."
+                }
+            },
+            "reauth_confirm": {
+                "title": "Authentication expired for {name}",
+                "description": "Glowmarkt no longer accepts the saved password for {username}. Enter the password you now use for the Bright app.",
+                "data": {
+                    "password": "Password"
+                },
+                "data_description": {
                     "password": "The password of your Bright app account."
                 }
             }

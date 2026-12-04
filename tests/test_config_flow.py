@@ -6,7 +6,10 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 import requests
 
-from custom_components.hildebrandglow_dcc import _async_set_missing_unique_id
+from custom_components.hildebrandglow_dcc import (
+    _async_set_missing_unique_id,
+    async_refresh_token,
+)
 from custom_components.hildebrandglow_dcc.api import (
     CannotConnect,
     GlowClient,
@@ -120,7 +123,7 @@ async def test_options_flow_rejects_short_intervals(
 @pytest.mark.parametrize(
     ("error", "state"),
     [
-        (InvalidAuth("HTTP 401"), ConfigEntryState.SETUP_ERROR),
+        (InvalidAuth("HTTP 401"), ConfigEntryState.SETUP_ERROR),  # and reauth
         (CannotConnect("HTTP 503"), ConfigEntryState.SETUP_RETRY),
     ],
 )
@@ -240,3 +243,59 @@ async def test_setup_retries_when_meters_cannot_be_read(
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_reauth_updates_password(
+    recorder_mock, hass: HomeAssistant, no_setup
+) -> None:
+    """Reauth checks the new password, saves it and reloads the entry."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=6, data=USER_INPUT, unique_id="user@example.com"
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+
+    with patch(FLOW_CLIENT, side_effect=InvalidAuth("HTTP 401")):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"password": "still-wrong"}
+        )
+    assert result["errors"] == {"base": "invalid_auth"}
+
+    with patch(FLOW_CLIENT) as client:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"password": "new-secret"}
+        )
+    client.assert_called_once_with("user@example.com", "new-secret")
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data["password"] == "new-secret"
+
+
+async def test_rejected_details_start_reauth(
+    recorder_mock, hass: HomeAssistant, enable_custom_integrations
+) -> None:
+    """Rejected details at setup open a reauth flow."""
+    entry = MockConfigEntry(domain=DOMAIN, version=6, data=USER_INPUT)
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.hildebrandglow_dcc.GlowClient",
+        side_effect=InvalidAuth("HTTP 401"),
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    flows = hass.config_entries.flow.async_progress()
+    assert [f["context"]["source"] for f in flows] == ["reauth"]
+
+
+async def test_token_renewal_rejected_starts_reauth(hass: HomeAssistant) -> None:
+    """A rejected daily sign-in asks the user to sign in again."""
+    entry = MockConfigEntry(domain=DOMAIN, version=6, data=USER_INPUT)
+    entry.add_to_hass(hass)
+    client = MagicMock()
+    client.authenticate.side_effect = InvalidAuth("HTTP 401")
+    with patch.object(entry, "async_start_reauth") as start_reauth:
+        await async_refresh_token(hass, client, entry)
+    start_reauth.assert_called_once_with(hass)

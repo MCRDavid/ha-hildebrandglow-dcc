@@ -1,7 +1,8 @@
 {
   "config": {
     "abort": {
-      "already_configured": "[%key:common::config_flow::abort::already_configured_account%]"
+      "already_configured": "[%key:common::config_flow::abort::already_configured_account%]",
+      "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]"
     },
     "error": {
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
@@ -18,6 +19,16 @@
         "description": "Sign in with the email address and password you use for the Bright app.",
         "data_description": {
           "username": "The email address of your Bright app account.",
+          "password": "The password of your Bright app account."
+        }
+      },
+      "reauth_confirm": {
+        "title": "[%key:common::config_flow::title::reauth%]",
+        "description": "Glowmarkt no longer accepts the saved password for {username}. Enter the password you now use for the Bright app.",
+        "data": {
+          "password": "[%key:common::config_flow::data::password%]"
+        },
+        "data_description": {
           "password": "The password of your Bright app account."
         }
       }
