@@ -38,8 +38,10 @@ from .const import (
     CONF_STATISTICS_INTERVAL,
     CONF_TARIFF_INTERVAL,
     DEFAULT_BACKFILL_DAYS,
+    DEFAULT_DAILY_INTERVAL,
     DEFAULT_LOOKBACK_HOURS,
     DEFAULT_STATISTICS_INTERVAL,
+    DEFAULT_TARIFF_INTERVAL,
     DOMAIN,
     ELEC_CONSUMPTION_CLASSIFIER,
     ELEC_EXPORT_CLASSIFIER,
@@ -61,6 +63,10 @@ STATISTICS_FIRST_RUN_DELAY = 60
 # minutes per resource, as 30 minutes is the finest granularity of DCC data.
 # Readings can still be polled more often; only the catch-up is throttled.
 CATCHUP_MIN_INTERVAL = timedelta(minutes=30)
+# Coordinator timers can fire a moment early (HA rounds the next refresh time
+# down to the second), so a 30 minute refresh must not miss every other
+# catch-up by a fraction of a second.
+CATCHUP_TOLERANCE = timedelta(seconds=30)
 
 # Meters already warned about having no tariff, so the warning isn't repeated
 # every hour now that Cost (today) reads the tariff for the standing charge.
@@ -128,7 +134,7 @@ class DataCoordinator(DataUpdateCoordinator):
         now = dt_util.utcnow()
         if (
             self._last_catchup is not None
-            and now - self._last_catchup < CATCHUP_MIN_INTERVAL
+            and now - self._last_catchup < CATCHUP_MIN_INTERVAL - CATCHUP_TOLERANCE
         ):
             return False
         self._last_catchup = now
@@ -932,8 +938,8 @@ async def async_setup_entry(
     glowmarkt = entry.runtime_data.client
     options = entry.runtime_data.options
     # Get the daily and tariff intervals from the stored data, with a fallback default.
-    daily_interval = options.get(CONF_DAILY_INTERVAL, 15)
-    tariff_interval = options.get(CONF_TARIFF_INTERVAL, 60)
+    daily_interval = options.get(CONF_DAILY_INTERVAL, DEFAULT_DAILY_INTERVAL)
+    tariff_interval = options.get(CONF_TARIFF_INTERVAL, DEFAULT_TARIFF_INTERVAL)
     importer = HourlyStatisticsImporter(
         hass,
         glowmarkt,

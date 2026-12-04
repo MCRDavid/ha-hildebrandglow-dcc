@@ -13,7 +13,7 @@ from pytest_homeassistant_custom_component.common import (
     mock_restore_cache_with_extra_data,
 )
 
-from custom_components.hildebrandglow_dcc.const import DOMAIN
+from custom_components.hildebrandglow_dcc.const import DEFAULT_DAILY_INTERVAL, DOMAIN
 from custom_components.hildebrandglow_dcc.hourly_statistics import (
     HourlyStatisticsImporter,
 )
@@ -440,8 +440,8 @@ async def test_one_readings_request_per_resource_per_refresh(
     ):
         assert resources[classifier].get_readings.call_count == 1, classifier
 
-    # The next scheduled refresh (15 minutes) again makes one request each.
-    freezer.tick(timedelta(minutes=15))
+    # The next scheduled refresh again makes one request each.
+    freezer.tick(timedelta(minutes=DEFAULT_DAILY_INTERVAL))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     for classifier in ("electricity.consumption", "gas.consumption"):
