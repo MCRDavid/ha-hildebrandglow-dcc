@@ -13,7 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 
 from .api import CannotConnect, GlowClient, InvalidAuth
-from .config_flow import ConfigFlow
+from .config_flow import ConfigFlow, account_id
 from .const import DEFAULT_OPTIONS, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -29,6 +29,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Hildebrand Glow (DCC) from a config entry."""
     _LOGGER.debug("Starting async_setup_entry for %s", DOMAIN)
     hass.data.setdefault(DOMAIN, {})
+    _async_set_missing_unique_id(hass, entry)
     # Authenticate with the API
     try:
         _LOGGER.debug("Authenticating with Glowmarkt API...")
@@ -85,6 +86,26 @@ async def async_refresh_token(hass: HomeAssistant, glowmarkt) -> None:
         )
     else:
         _LOGGER.debug("Renewed Glowmarkt token")
+
+
+@callback
+def _async_set_missing_unique_id(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Give entries made before unique IDs existed their account as unique ID.
+
+    Skipped, with a warning, if another entry already holds it (the account
+    was added twice before this check existed), so that both keep working.
+    """
+    if entry.unique_id is not None or "username" not in entry.data:
+        return
+    unique_id = account_id(entry.data["username"])
+    for other in hass.config_entries.async_entries(DOMAIN):
+        if other.entry_id != entry.entry_id and other.unique_id == unique_id:
+            _LOGGER.warning(
+                "This Bright account is set up more than once. Remove the "
+                "duplicate to avoid doubled API use and statistics"
+            )
+            return
+    hass.config_entries.async_update_entry(entry, unique_id=unique_id)
 
 
 def _current_unique_id(entity: er.RegistryEntry) -> str | None:
