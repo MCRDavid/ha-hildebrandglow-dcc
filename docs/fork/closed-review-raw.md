@@ -13,3 +13,14 @@ Source: api.github.com/repos/jonandel/ha-hildebrandglow-dcc/issues?state=closed 
 - #68, #63, #61 dependabot closed unmerged.
 - #65 issue cost sensor unit GBP for Energy dashboard. 1 comment. Closed 2026-03-24.
 - #62 issue gaps in API; fetch hourly for past 48h; cites ha-historical-sensor. 4 comments. Closed 2025-11-15.
+
+## Comments batch 1 (issues/N/comments, all HTTP 200)
+
+- #86: reporter says working again next morning. No maintainer comment. (Glow outage Oct 2026)
+- #77 jonandel 2026-05-09: error means Glow web API did not return data; outages usually short, sometimes days; contact Glow support/forum.
+- #75 jonandel 2026-05-09: asks whether user runs this integration or old HandyHat one.
+- #73: users report Glow outage from 22 Feb 2026 (Glowmarkt status page "performance issues"); Bright app had the same gap. One user: data resumed after logging out of Bright and re-agreeing terms, then disable/enable integration. jonandel 2026-02-25: rate limit is an HA dispatcher matter; considered adaptive throttling (Kalman-filter style) but declined: events rare (~once per 9 months), degradation unknown, recovery would need to be "fairly clever".
+- #69 jonandel 2026-01-26: "Request failed" = request to Glow failed. Causes: short API outage; not registered with Bright (must be redone annually, per him); other Bright setup issues. Steps: check Bright app messages, re-add integration with logging, contact HG support. 2026-01-27: "just outages against the (free) HG Web API"; plans a release that filters this error class and reports an API problem rather than an integration problem.
+- #65 jonandel 2025-12-10: cost sensors are GBP monetary; rate is GBP/energy unit; standing charge monetary. Blames wrong Energy dashboard slot or old version.
+- #62 jonandel 2025-11-15: fetching more often doesn't fit how HA sensors work (sensors show current state). Cautious of writing directly to DB as it bypasses HA sensor functions. 2025-11-17: tried DB approach ~1 month before summer 2025; populated history but made downstream sensors harder to keep in sync. Prefers weekly/monthly/yearly summary sensors. Reporter: API lags hours, so 23:59 daily reads under-report. Fork mentioned: root0x/ha-hildebrandglow-dcc.
+- #68: superseded by #70 (dependabot), no reasoning.
