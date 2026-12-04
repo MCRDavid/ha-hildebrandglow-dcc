@@ -13,7 +13,7 @@ The idea is that this new Repo will be a place where the community of users can 
 
 Note: in order to create debugging information as the integration is setup, then you need to configure the logger (for debug) as defined below - ie BEFORE, you 'Add Integration'.
 Please Note: in this version of the Integration, the devices and sensors are defined once the integration is setup (the part where you have added the integration, and then entered your Glow username and Password).  
-The sensors will immediately appear as 'unavailable' for about five seconds whilst the Glow API is polled for your first set of data - the next poll is set at 15 minutes, and 60 minutes for the tariff data (see below on Integration Settings).
+The sensors will immediately appear as 'unavailable' for about five seconds whilst the Glow API is polled for your first set of data - the next poll is set at 30 minutes, and 60 minutes for the tariff data (see below on Integration Settings).
 
 
 ## Installation
@@ -111,7 +111,7 @@ If the data being shown is wrong, check the Bright app first. If it is also wron
 ## Integration Settings
 
 Once the integration is running, there is an options (settings 'cog') next to the 'Hildebrand Glow (DCC)' Hub - this lets you change the frequency at which the integration pulls the data.  Values less than five minutes are not allowed.
-- Daily usage and cost refresh (default 15 minutes): the usage data from your meter (ie readings), which is updated at most every 30 minutes on the DCC. Also sets how often the lifetime sensors refresh.
+- Daily usage and cost refresh (default 30 minutes): the usage data from your meter (ie readings), which is updated at most every 30 minutes on the DCC, and usually only once a day. Also sets how often the lifetime sensors refresh. Earlier installs keep the value they were set up with (15 minutes for most); change it here if you want the lighter default.
 - Tariff refresh (default 60 minutes): the daily standing charge and rate. Unless you are on a complex tariff, this will be mainly static for days. Also used to add the standing charge to Cost (today).
 - Hourly statistics refresh (default 60 minutes, minimum 15): how often the hourly statistics are updated.
 - Hourly statistics lookback (default 72 hours, 24 to 240): how far back each refresh re-reads. Readings that reach the DCC later than this are not picked up.
@@ -127,7 +127,7 @@ Hildebrand does not publish a rate limit for the Glowmarkt API, so the integrati
 - Each request stays within the documented maximum range (10 days of half-hourly data, 31 days of hourly data). The hourly statistics request at most 10 days at a time, pausing one second between requests and backing off on errors or HTTP 429.
 - Glow sign-in tokens expire after 7 days, so the integration signs in again once a day.
 
-With the default settings, one electricity and one gas meter with cost data make about 38 requests an hour (about 910 a day). An export meter adds about 11 an hour. The Rate and Standing charge sensors add nothing extra, as they share the tariff refresh Cost (today) uses. The reactive energy sensors about 6 an hour each. The first hourly statistics import makes 3 or 4 requests per statistic for the default 30 day backfill.
+With the default settings, one electricity and one gas meter with cost data make about 26 requests an hour (about 620 a day). An export meter adds about 7 an hour. The Rate and Standing charge sensors add nothing extra, as they share the tariff refresh Cost (today) uses. The reactive energy sensors add about 4 an hour each. With the older 15 minute daily refresh it is about 38 an hour. The first hourly statistics import makes 3 or 4 requests per statistic for the default 30 day backfill.
 
 ## Hourly statistics (Energy dashboard)
 

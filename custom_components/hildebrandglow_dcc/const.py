@@ -25,7 +25,10 @@ CONF_STATISTICS_INTERVAL = "statistics_interval"
 CONF_LOOKBACK_HOURS = "lookback_hours"
 CONF_BACKFILL_DAYS = "backfill_days"
 
-DEFAULT_DAILY_INTERVAL = 15
+# Daily usage, cost and lifetime sensors: DCC data arrives in 30 minute
+# readings at best (usually once a day), so polling more often than every 30
+# minutes only adds load on the Glow API. Existing entries keep their saved value.
+DEFAULT_DAILY_INTERVAL = 30
 DEFAULT_TARIFF_INTERVAL = 60
 # Hourly statistics: poll every hour, re-read the last 3 days on every poll so
 # that readings which reach the DCC late are corrected, and backfill 30 days on

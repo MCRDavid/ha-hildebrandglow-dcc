@@ -67,6 +67,7 @@ async def test_user_flow_creates_entry(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"] == USER_INPUT
     assert result["options"] == DEFAULT_OPTIONS
+    assert result["options"][CONF_DAILY_INTERVAL] == 30
 
 
 @pytest.mark.parametrize(
