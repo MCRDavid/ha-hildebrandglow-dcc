@@ -104,7 +104,7 @@ async def test_bugs_reach_the_coordinator(hass: HomeAssistant, error) -> None:
     for coordinator in (
         sensor.DataCoordinator(hass, Resource(readings=error), 15),
         sensor.TariffCoordinator(hass, Resource(tariff=error), 60),
-        sensor.LifetimeCoordinator(hass, Resource(readings=error), 15),
+        sensor.DataCoordinator(hass, Resource(readings=error), 15, track_days=True),
     ):
         with pytest.raises(type(error)):
             await coordinator._async_update_data()  # pylint: disable=protected-access
@@ -147,8 +147,10 @@ async def test_missing_tariff_warns_once(
 
 @pytest.mark.parametrize("error", ERRORS)
 async def test_lifetime_coordinator_errors(hass: HomeAssistant, error) -> None:
-    """A failed lifetime read marks the lifetime sensor's data as failed."""
-    coordinator = sensor.LifetimeCoordinator(hass, Resource(readings=error), 15)
+    """A failed read for the lifetime sensors marks their data as failed."""
+    coordinator = sensor.DataCoordinator(
+        hass, Resource(readings=error), 15, track_days=True
+    )
     with pytest.raises(UpdateFailed, match="Glowmarkt did not return"):
         await coordinator._async_update_data()  # pylint: disable=protected-access
 
