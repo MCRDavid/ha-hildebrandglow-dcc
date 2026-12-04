@@ -300,3 +300,25 @@ async def test_token_renewal_rejected_starts_reauth(hass: HomeAssistant) -> None
     with patch.object(entry, "async_start_reauth") as start_reauth:
         await async_refresh_token(hass, client, entry)
     start_reauth.assert_called_once_with(hass)
+
+
+@pytest.mark.parametrize(
+    ("error", "key"),
+    [
+        (CannotConnect("HTTP 503"), "cannot_connect"),
+        (RuntimeError("surprise"), "unknown"),
+    ],
+)
+async def test_reauth_errors(
+    recorder_mock, hass: HomeAssistant, no_setup, error, key
+) -> None:
+    """An outage or unexpected error during reauth shows its own message."""
+    entry = MockConfigEntry(domain=DOMAIN, version=6, data=USER_INPUT)
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    with patch(FLOW_CLIENT, side_effect=error):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"password": "new-secret"}
+        )
+    assert result["errors"] == {"base": key}
+    assert entry.data["password"] == USER_INPUT["password"]
