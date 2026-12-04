@@ -398,6 +398,7 @@ class Standing(CoordinatorEntity, SensorEntity):
     """An entity using CoordinatorEntity."""
 
     _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_state_class = SensorStateClass.TOTAL
     _attr_has_entity_name = True
     _attr_name = "Standing charge"
     _attr_native_unit_of_measurement = "GBP"
@@ -441,7 +442,11 @@ class Standing(CoordinatorEntity, SensorEntity):
 class Rate(CoordinatorEntity, SensorEntity):
     """An entity using CoordinatorEntity."""
 
+    # A unit price, not an amount of money: HA's MONETARY device class expects
+    # an ISO 4217 currency unit and accumulates a sum. MEASUREMENT keeps
+    # hourly mean/min/max long-term statistics instead.
     _attr_device_class = None
+    _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_has_entity_name = True
     _attr_icon = "mdi:cash-multiple"
     _attr_name = "Rate"
