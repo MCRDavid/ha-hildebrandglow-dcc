@@ -73,6 +73,24 @@ From 1.4.2, Cost (Today) no longer includes the standing charge. Previously it w
 
 *The standing charge and rate sensors are disabled by default as they are less commonly used. Before enabling them, ensure the data is visible in the Bright app, or the Integration will cause errors.
 
+### Export (solar and battery)
+
+If your Glow account has export data for your electricity meter (check the Bright app), the integration also adds these to the electricity meter:
+
+- Export (Today) - Electricity exported to the grid today (kWh)
+- Reactive import (Today) and Reactive export (Today)* - Reactive energy (kvarh), disabled by default
+
+### Lifetime sensors
+
+Each electricity and gas meter also gets a Usage (cumulative rolling) sensor, and export gets an Export (cumulative rolling) sensor. These keep adding up and never reset at midnight, so they behave like a meter reading, for example for utility meters, automations or long-term graphs.
+
+For the Energy dashboard, use the [hourly statistics](#hourly-statistics-energy-dashboard) instead: they put each reading in the hour it belongs to. Don't add both, or energy will be counted twice.
+
+- They start counting from the day before they are first added, so they will not match the reading on your meter.
+- Yesterday's figure keeps updating throughout today, so readings that reach the DCC late are still counted.
+- They are kept across restarts. If Home Assistant is offline, missed days are filled in for up to 7 days.
+- Each one makes one extra API call per data refresh.
+
 If the data being shown is wrong, check the Bright app first. If it is also wrong there, you will need to contact your supplier and tell them to fix the data being provided to DCC Other Users, as Bright is one of these.
 
 ## Integration Settings
@@ -100,6 +118,7 @@ One statistic is created per meter resource:
 | `hildebrandglow_dcc:electricity_consumption_cost_<resource id>` | GBP |
 | `hildebrandglow_dcc:gas_consumption_<resource id>` | kWh |
 | `hildebrandglow_dcc:gas_consumption_cost_<resource id>` | GBP |
+| `hildebrandglow_dcc:electricity_export_<resource id>` (only if you export) | kWh |
 
 They are named after the meter, e.g. "Smart electricity meter usage" and "Smart electricity meter cost". They are statistics, not entities, so they don't appear in the entity list. You can find them under Developer tools → Statistics. Cost excludes the standing charge.
 
@@ -108,8 +127,9 @@ They are named after the meter, e.g. "Smart electricity meter usage" and "Smart 
 [![Open your Home Assistant instance and show your Energy configuration panel.](https://my.home-assistant.io/badges/config_energy.svg)](https://my.home-assistant.io/redirect/config_energy/)
 
 1. Under **Electricity grid → Grid consumption**, add *Smart electricity meter usage*. For the cost, choose *Use an entity tracking the total costs* and pick *Smart electricity meter cost*.
-2. Under **Gas consumption**, add *Smart gas meter usage* with *Smart gas meter cost*.
-3. Remove the *Usage (today)* and *Cost (today)* sensors from the Energy dashboard if they're there, or energy will be counted twice.
+2. If you export electricity, under **Electricity grid → Return to grid**, add *Smart electricity meter export*.
+3. Under **Gas consumption**, add *Smart gas meter usage* with *Smart gas meter cost*.
+4. Remove the *Usage (today)* and *Cost (today)* sensors from the Energy dashboard if they're there, or energy will be counted twice. The same goes for the *(cumulative rolling)* sensors.
 
 The newest hours appear a few hours late, as the data reaches the DCC. Hours without data yet are left blank rather than shown as zero.
 

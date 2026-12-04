@@ -146,9 +146,9 @@ async def test_daily_sensors_sum_half_hours_from_local_midnight(setup):
     assert cost.attributes["last_reset"] == midnight.isoformat()
     assert cost.attributes["state_class"] == "total"
 
-    t_from, period = resources[0].periods[0]
-    assert period == "PT30M"
-    assert t_from == midnight
+    # The lifetime sensor also fetches from yesterday; the daily fetch is the
+    # one that starts at local midnight.
+    assert (midnight, "PT30M") in resources[0].periods
 
 
 async def test_statistics_imported_after_setup(setup):
