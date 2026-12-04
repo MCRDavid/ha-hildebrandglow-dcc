@@ -19,7 +19,6 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy, UnitOfReactiveEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
@@ -49,6 +48,7 @@ from .const import (
     GAS_CONSUMPTION_CLASSIFIER,
     LIFETIME_MAX_CATCHUP_DAYS,
 )
+from .data import GlowConfigEntry
 from .hourly_statistics import STATISTICS_CLASSIFIERS, HourlyStatisticsImporter
 
 _LOGGER = logging.getLogger(__name__)
@@ -871,10 +871,10 @@ class Rate(CoordinatorEntity, SensorEntity):
 
 
 def _schedule_statistics_import(
-    hass: HomeAssistant, entry: ConfigEntry, importer: HourlyStatisticsImporter
+    hass: HomeAssistant, entry: GlowConfigEntry, importer: HourlyStatisticsImporter
 ) -> None:
     """Run the hourly statistics import shortly after setup, then periodically."""
-    interval = hass.data[DOMAIN][entry.entry_id].get(
+    interval = entry.runtime_data.options.get(
         CONF_STATISTICS_INTERVAL, DEFAULT_STATISTICS_INTERVAL
     )
 
@@ -902,7 +902,7 @@ def _schedule_statistics_import(
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: Callable
+    hass: HomeAssistant, entry: GlowConfigEntry, async_add_entities: Callable
 ) -> bool:
     """Set up the sensor platform."""
     _LOGGER.debug("Starting async_setup_entry in sensor platform.")
@@ -912,19 +912,16 @@ async def async_setup_entry(
     tariff_coordinators: dict[str, TariffCoordinator] = {}
     lifetime_coordinators: dict[str, LifetimeCoordinator] = {}
 
-    glowmarkt = hass.data[DOMAIN][entry.entry_id]["client"]
+    glowmarkt = entry.runtime_data.client
+    options = entry.runtime_data.options
     # Get the daily and tariff intervals from the stored data, with a fallback default.
-    daily_interval = hass.data[DOMAIN][entry.entry_id].get(CONF_DAILY_INTERVAL, 15)
-    tariff_interval = hass.data[DOMAIN][entry.entry_id].get(CONF_TARIFF_INTERVAL, 60)
+    daily_interval = options.get(CONF_DAILY_INTERVAL, 15)
+    tariff_interval = options.get(CONF_TARIFF_INTERVAL, 60)
     importer = HourlyStatisticsImporter(
         hass,
         glowmarkt,
-        lookback_hours=hass.data[DOMAIN][entry.entry_id].get(
-            CONF_LOOKBACK_HOURS, DEFAULT_LOOKBACK_HOURS
-        ),
-        backfill_days=hass.data[DOMAIN][entry.entry_id].get(
-            CONF_BACKFILL_DAYS, DEFAULT_BACKFILL_DAYS
-        ),
+        lookback_hours=options.get(CONF_LOOKBACK_HOURS, DEFAULT_LOOKBACK_HOURS),
+        backfill_days=options.get(CONF_BACKFILL_DAYS, DEFAULT_BACKFILL_DAYS),
     )
 
     virtual_entities: dict = {}
