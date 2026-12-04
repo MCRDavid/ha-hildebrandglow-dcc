@@ -95,6 +95,8 @@ If your Glow account has export data for your electricity meter (check the Brigh
 - Export (Today) - Electricity exported to the grid today (kWh)
 - Reactive import (Today) and Reactive export (Today)* - Reactive energy (kvarh), disabled by default
 
+Some meters that export report usage net of export, so a half-hour of usage can arrive below zero until Hildebrand's overnight processing replaces it with zero. The integration counts those half-hours as zero straight away, so Usage (today), the lifetime sensors and the hourly statistics never go down. Cost is left as reported, since a half-hour can genuinely cost less than nothing on tariffs such as Octopus Agile.
+
 ### Lifetime sensors
 
 Each electricity and gas meter also gets a Usage (cumulative rolling) sensor, and export gets an Export (cumulative rolling) sensor. These keep adding up and never reset at midnight, so they behave like a meter reading, for example for utility meters, automations or long-term graphs.
@@ -193,7 +195,7 @@ This will install `black`, `homeassistant`, `isort`, `pyglowmarkt`, `pylint` and
 pytest
 ```
 
-The tests cover building hourly statistics (late data, gaps, clock changes, pence to pounds), the importer against a real recorder (backfill, restarts, failed polls), Glowmarkt retries and back-off, catch-up throttling and token renewal, export and lifetime sensors, HandyHat migration, and setting up the integration with a fake client.
+The tests cover building hourly statistics (late data, gaps, clock changes, pence to pounds), the importer against a real recorder (backfill, restarts, failed polls), Glowmarkt retries and back-off, catch-up throttling and token renewal, export and lifetime sensors, negative half-hours on export meters, HandyHat migration, and setting up the integration with a fake client.
 
 ### Code Style
 
