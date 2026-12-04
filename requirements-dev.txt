@@ -1,6 +1,6 @@
 black==26.10.1
 homeassistant
-isort==7.0.0
+isort==9.0.2
 pyglowmarkt==0.5.6
 pylint==4.0.4
 pytest-homeassistant-custom-component
