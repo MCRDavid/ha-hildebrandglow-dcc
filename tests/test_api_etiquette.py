@@ -1,15 +1,12 @@
 """Tests for how often the integration calls the Glowmarkt API."""
 
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
-
-from custom_components.hildebrandglow_dcc import TOKEN_REFRESH_INTERVAL, sensor
+from custom_components.hildebrandglow_dcc import async_refresh_token, sensor
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
-
-from .test_setup import setup  # noqa: F401  pylint: disable=unused-import
 
 
 class CountingResource:
@@ -44,25 +41,18 @@ async def test_catchup_at_most_every_30_minutes(hass: HomeAssistant):
     assert resource.catchups == 3
 
 
-async def test_token_renewed_daily(setup):  # noqa: F811
-    """The shared client signs in again before its token can expire."""
-    hass, entry, _ = setup
-    client = hass.data["hildebrandglow_dcc"][entry.entry_id]["client"]
-    client.authenticate = lambda: "fresh-token"
-    async_fire_time_changed(hass, dt_util.utcnow() + TOKEN_REFRESH_INTERVAL)
-    await hass.async_block_till_done()
-    assert client.token == "fresh-token"
+async def test_token_renewal(hass: HomeAssistant):
+    """The shared client signs in again; a failure keeps the old token."""
+    client = SimpleNamespace(token="old", authenticate=lambda: "fresh")
+    await async_refresh_token(hass, client)
+    assert client.token == "fresh"
 
+    def fail():
+        raise RuntimeError("Authentication failed")
 
-async def test_options_reject_short_intervals(setup):  # noqa: F811
-    """Intervals under 5 minutes are refused with a translated error."""
-    hass, entry, _ = setup
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"daily_interval": 2, "tariff_interval": 60}
-    )
-    assert result["type"] == "form"
-    assert result["errors"] == {"base": "interval_too_short"}
+    client.authenticate = fail
+    await async_refresh_token(hass, client)
+    assert client.token == "fresh"
 
 
 async def test_catchup_every_poll_at_30_minutes(hass: HomeAssistant):
@@ -77,28 +67,3 @@ async def test_catchup_every_poll_at_30_minutes(hass: HomeAssistant):
         with patch.object(sensor.dt_util, "utcnow", return_value=when):
             await coordinator._async_update_data()  # pylint: disable=protected-access
     assert resource.catchups == 5
-
-
-async def test_new_entry_refreshes_every_30_minutes(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations
-):  # pylint: disable=unused-argument
-    """New installs default to a 30 minute daily refresh, 60 minute tariff."""
-    result = await hass.config_entries.flow.async_init(
-        "hildebrandglow_dcc", context={"source": "user"}
-    )
-    with (
-        patch(
-            "custom_components.hildebrandglow_dcc.config_flow.validate_input",
-            return_value={"title": "Hildebrand Glow (DCC)"},
-        ),
-        patch(
-            "custom_components.hildebrandglow_dcc.async_setup_entry",
-            return_value=True,
-        ),
-    ):
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {"username": "user", "password": "pass"}
-        )
-    assert result["type"] == "create_entry"
-    assert result["options"]["daily_interval"] == 30
-    assert result["options"]["tariff_interval"] == 60

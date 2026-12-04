@@ -19,7 +19,6 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy, UnitOfReactiveEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
@@ -51,6 +50,7 @@ from .const import (
     GAS_CONSUMPTION_CLASSIFIER,
     LIFETIME_MAX_CATCHUP_DAYS,
 )
+from .data import GlowConfigEntry
 from .hourly_statistics import STATISTICS_CLASSIFIERS, HourlyStatisticsImporter
 
 _LOGGER = logging.getLogger(__name__)
@@ -67,6 +67,10 @@ CATCHUP_MIN_INTERVAL = timedelta(minutes=30)
 # down to the second), so a 30 minute refresh must not miss every other
 # catch-up by a fraction of a second.
 CATCHUP_TOLERANCE = timedelta(seconds=30)
+
+# Meters already warned about having no tariff, so the warning isn't repeated
+# every hour now that Cost (today) reads the tariff for the standing charge.
+_NO_TARIFF_WARNED: set[str] = set()
 
 
 @dataclass
@@ -368,8 +372,12 @@ async def tariff_data(hass: HomeAssistant, resource):
         return tariff
     except UnboundLocalError:
         supply = supply_type(resource)
+        if resource.id in _NO_TARIFF_WARNED:
+            _LOGGER.debug("Still no tariff data for %s meter", supply)
+            return None
+        _NO_TARIFF_WARNED.add(resource.id)
         _LOGGER.warning(
-            "No tariff data found for %s meter (id: %s). If you don't see tariff data for this meter in the Bright app, please disable the associated rate and standing charge sensors",
+            "No tariff data found for %s meter (id: %s), so Cost (today) will not include the standing charge. If you don't see tariff data for this meter in the Bright app, please disable the associated rate and standing charge sensors",
             supply,
             resource.id,
         )
@@ -485,7 +493,14 @@ class Usage(GlowDCCSensor):
 
 
 class Cost(GlowDCCSensor):
-    """Sensor usage for daily cost."""
+    """Today's cost: usage cost so far plus one day's standing charge.
+
+    Usage cost is summed from half-hourly readings, which are placed in the
+    right local day whatever the clock change. The standing charge comes from
+    the meter's tariff and is added exactly once per local day. Glowmarkt's
+    own daily (P1D) cost cannot be used for this: its days run from UTC
+    midnight, so during British Summer Time a local day spans two of them.
+    """
 
     _attr_device_class = SensorDeviceClass.MONETARY
     _attr_has_entity_name = True
@@ -499,19 +514,59 @@ class Cost(GlowDCCSensor):
         """Initialize the sensor."""
         super().__init__(coordinator, resource, virtual_entity)
         self.meter = None
+        self.tariff_coordinator: TariffCoordinator | None = None
+        self._usage: DailyTotal | None = None
         self._attr_unique_id = f"{resource.id}_cost_today"
         _LOGGER.debug("Created Cost sensor with unique_id: %s", self._attr_unique_id)
 
+    async def async_added_to_hass(self) -> None:
+        """Also follow the tariff, for the standing charge."""
+        await super().async_added_to_hass()
+        if self.tariff_coordinator is not None:
+            self.async_on_remove(
+                self.tariff_coordinator.async_add_listener(self._handle_tariff_update)
+            )
+
+    @callback
+    def _handle_tariff_update(self) -> None:
+        """Recalculate when the tariff changes."""
+        if self._usage is not None:
+            self._recalculate()
+            self.async_write_ha_state()
+
+    def _standing_charge(self) -> float | None:
+        """Return today's standing charge in GBP, if the tariff is known."""
+        if self.tariff_coordinator is None or not self.tariff_coordinator.data:
+            return None
+        try:
+            pence = float(
+                self.tariff_coordinator.data.current_rates.standing_charge.value
+            )
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return pence / 100
+
     @callback
     def _update_native_value(self, data: DailyTotal) -> None:
-        """Set the native value for cost sensor from coordinator data.
+        """Set the native value for cost sensor from coordinator data."""
+        self._usage = data
+        self._recalculate()
+
+    def _recalculate(self) -> None:
+        """Combine usage cost and the standing charge.
 
         last_reset marks the local midnight the total is counted from, so the
         recorder starts a new cycle at midnight instead of booking the drop
         back to zero as a negative cost.
         """
-        self._attr_native_value = round(data.value / 100, 2)
-        self._attr_last_reset = data.start
+        usage = self._usage.value / 100
+        standing = self._standing_charge()
+        self._attr_native_value = round(usage + (standing or 0.0), 2)
+        self._attr_last_reset = self._usage.start
+        self._attr_extra_state_attributes = {
+            "cost_without_standing_charge": round(usage, 2),
+            "standing_charge": round(standing, 4) if standing is not None else None,
+        }
 
 
 class ExportUsage(GlowDCCSensor):
@@ -822,10 +877,10 @@ class Rate(CoordinatorEntity, SensorEntity):
 
 
 def _schedule_statistics_import(
-    hass: HomeAssistant, entry: ConfigEntry, importer: HourlyStatisticsImporter
+    hass: HomeAssistant, entry: GlowConfigEntry, importer: HourlyStatisticsImporter
 ) -> None:
     """Run the hourly statistics import shortly after setup, then periodically."""
-    interval = hass.data[DOMAIN][entry.entry_id].get(
+    interval = entry.runtime_data.options.get(
         CONF_STATISTICS_INTERVAL, DEFAULT_STATISTICS_INTERVAL
     )
 
@@ -853,7 +908,7 @@ def _schedule_statistics_import(
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: Callable
+    hass: HomeAssistant, entry: GlowConfigEntry, async_add_entities: Callable
 ) -> bool:
     """Set up the sensor platform."""
     _LOGGER.debug("Starting async_setup_entry in sensor platform.")
@@ -863,23 +918,16 @@ async def async_setup_entry(
     tariff_coordinators: dict[str, TariffCoordinator] = {}
     lifetime_coordinators: dict[str, LifetimeCoordinator] = {}
 
-    glowmarkt = hass.data[DOMAIN][entry.entry_id]["client"]
+    glowmarkt = entry.runtime_data.client
+    options = entry.runtime_data.options
     # Get the daily and tariff intervals from the stored data, with a fallback default.
-    daily_interval = hass.data[DOMAIN][entry.entry_id].get(
-        CONF_DAILY_INTERVAL, DEFAULT_DAILY_INTERVAL
-    )
-    tariff_interval = hass.data[DOMAIN][entry.entry_id].get(
-        CONF_TARIFF_INTERVAL, DEFAULT_TARIFF_INTERVAL
-    )
+    daily_interval = options.get(CONF_DAILY_INTERVAL, DEFAULT_DAILY_INTERVAL)
+    tariff_interval = options.get(CONF_TARIFF_INTERVAL, DEFAULT_TARIFF_INTERVAL)
     importer = HourlyStatisticsImporter(
         hass,
         glowmarkt,
-        lookback_hours=hass.data[DOMAIN][entry.entry_id].get(
-            CONF_LOOKBACK_HOURS, DEFAULT_LOOKBACK_HOURS
-        ),
-        backfill_days=hass.data[DOMAIN][entry.entry_id].get(
-            CONF_BACKFILL_DAYS, DEFAULT_BACKFILL_DAYS
-        ),
+        lookback_hours=options.get(CONF_LOOKBACK_HOURS, DEFAULT_LOOKBACK_HOURS),
+        backfill_days=options.get(CONF_BACKFILL_DAYS, DEFAULT_BACKFILL_DAYS),
     )
 
     virtual_entities: dict = {}
@@ -1066,6 +1114,9 @@ async def async_setup_entry(
                     daily_coordinators[coordinator_key], resource, virtual_entity
                 )
                 cost_sensor.meter = meters["gas.consumption"]
+                cost_sensor.tariff_coordinator = tariff_coordinators.get(
+                    f"{virtual_entity.id}_{GAS_CONSUMPTION_CLASSIFIER}"
+                )
                 entities.append(cost_sensor)
                 _LOGGER.debug("Added Gas Cost sensor to list.")
             elif resource.classifier == "electricity.consumption.cost":
@@ -1083,6 +1134,9 @@ async def async_setup_entry(
                     daily_coordinators[coordinator_key], resource, virtual_entity
                 )
                 cost_sensor.meter = meters["electricity.consumption"]
+                cost_sensor.tariff_coordinator = tariff_coordinators.get(
+                    f"{virtual_entity.id}_{ELEC_CONSUMPTION_CLASSIFIER}"
+                )
                 entities.append(cost_sensor)
                 _LOGGER.debug("Added Electricity Cost sensor to list.")
 
