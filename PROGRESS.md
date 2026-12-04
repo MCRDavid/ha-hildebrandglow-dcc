@@ -16,3 +16,5 @@ Fork-only file. See `docs/fork/fork-workflow.md` for how the fork is kept mergea
   - PR #2: upstream #67, long-term statistics for Rate and Standing charge.
   - Dependabot #7, #8, #9 (actions/checkout 7, black 26.10.1, isort 9.0.2).
 - Pending: PR #6 (export, reactive and lifetime sensors), dependabot #10 (pylint 4.1.5, fixes a security alert), first fork release.
+- Merged PR #6 (export, reactive and lifetime sensors), dependabot #10 (pylint 4.1.5) and PR #1 (fork docs).
+- Bumped manifest to 1.5.0 for the first fork release `v1.5.0`. Chosen to sit above upstream's released 1.4.x and below its 1.6.0 betas, so the fork never claims an upstream version number it does not match.
