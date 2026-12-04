@@ -61,7 +61,8 @@ STATISTICS_CLASSIFIERS = (
 
 HOUR = timedelta(hours=1)
 HALF_HOUR = timedelta(minutes=30)
-# Glowmarkt limits how much hourly data one request may cover (about 10 days).
+# Glowmarkt allows up to 31 days of hourly (PT1H) data per request. 10 days
+# keeps each response small and is well inside that limit.
 CHUNK = timedelta(days=10)
 # If no row is found in the hour just before the window, look this far back.
 SUM_LOOKUP_FALLBACK = timedelta(days=31)
