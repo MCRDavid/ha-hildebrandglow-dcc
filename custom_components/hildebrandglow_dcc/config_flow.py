@@ -57,6 +57,11 @@ OPTIONS_SCHEMA = vol.Schema(
 )
 
 
+def account_id(username: str) -> str:
+    """Return the config entry unique ID for a Bright account email address."""
+    return username.strip().lower()
+
+
 async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
     """Check that the credentials sign in to Glowmarkt.
 
@@ -84,6 +89,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
 
         errors = {}
+
+        # One entry per Bright account: a second entry would double the API
+        # load and import every statistic twice.
+        await self.async_set_unique_id(account_id(user_input["username"]))
+        self._abort_if_unique_id_configured()
 
         try:
             info = await validate_input(self.hass, user_input)

@@ -6,6 +6,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 import requests
 
+from custom_components.hildebrandglow_dcc import _async_set_missing_unique_id
 from custom_components.hildebrandglow_dcc.api import (
     CannotConnect,
     GlowClient,
@@ -180,3 +181,48 @@ def test_authenticate_errors(status, body, exc, expected) -> None:
     client = _client_with_response(status, body, exc)
     with pytest.raises(expected):
         client.authenticate()
+
+
+async def test_same_account_cannot_be_added_twice(
+    recorder_mock, hass: HomeAssistant, no_setup
+) -> None:
+    """The account email, in any case, is the entry's unique ID."""
+    MockConfigEntry(
+        domain=DOMAIN, version=6, data=USER_INPUT, unique_id="user@example.com"
+    ).add_to_hass(hass)
+
+    result = await _start(hass)
+    with patch(FLOW_CLIENT) as client:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"username": " User@Example.com ", "password": "secret"},
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    client.assert_not_called()
+
+
+async def test_new_entry_gets_account_unique_id(
+    recorder_mock, hass: HomeAssistant, no_setup
+) -> None:
+    """A new entry is created with the normalised email as unique ID."""
+    result = await _start(hass)
+    with patch(FLOW_CLIENT):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"username": "User@Example.com", "password": "x"}
+        )
+    assert result["result"].unique_id == "user@example.com"
+
+
+async def test_older_entries_get_unique_id(hass: HomeAssistant) -> None:
+    """Entries made before unique IDs get one, unless it is already taken."""
+    first = MockConfigEntry(domain=DOMAIN, version=6, data=USER_INPUT)
+    second = MockConfigEntry(domain=DOMAIN, version=6, data=USER_INPUT)
+    first.add_to_hass(hass)
+    second.add_to_hass(hass)
+
+    _async_set_missing_unique_id(hass, first)
+    _async_set_missing_unique_id(hass, second)
+
+    assert first.unique_id == "user@example.com"
+    assert second.unique_id is None
