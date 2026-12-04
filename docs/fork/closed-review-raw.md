@@ -24,3 +24,15 @@ Source: api.github.com/repos/jonandel/ha-hildebrandglow-dcc/issues?state=closed 
 - #65 jonandel 2025-12-10: cost sensors are GBP monetary; rate is GBP/energy unit; standing charge monetary. Blames wrong Energy dashboard slot or old version.
 - #62 jonandel 2025-11-15: fetching more often doesn't fit how HA sensors work (sensors show current state). Cautious of writing directly to DB as it bypasses HA sensor functions. 2025-11-17: tried DB approach ~1 month before summer 2025; populated history but made downstream sensors harder to keep in sync. Prefers weekly/monthly/yearly summary sensors. Reporter: API lags hours, so 23:59 daily reads under-report. Fork mentioned: root0x/ha-hildebrandglow-dcc.
 - #68: superseded by #70 (dependabot), no reasoning.
+
+## Older closed items (per_page=30 page 2; total closed = 60 incl. PRs)
+
+- #41 jonandel issue: multiple Bright installations duplicate first installation's meters. Closed completed 2025-10-02.
+- #39 issue: non 200 status on fresh install (v1.3.0). 10 comments. Closed 2025-10-07.
+- #37, #36, #30, #29, #28, #26, #25 deepsource autofix style PRs; #35, #18 dependabot.
+- #34 issue: v1.3.0 "Migration handler not found". 16 comments. Closed 2025-10-02. (fork PR #5 / upstream #91 addresses)
+- #31 wedobetter style changes PR.
+- #24 issue: broken after 1.2.5, TypeError None to timedelta. 7 comments.
+- #22 jonandel PR configurable scan interval; #21 wedobetter PR configurable scan intervals (7 comments).
+- #19 issue: HA 2025.8.1 breaks it (500 error).
+- (from a model summary, less reliable for 30 to 18). Not yet listed: #42-#60 range, #27, #23, #20, #17 and below.
