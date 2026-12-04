@@ -27,6 +27,8 @@ from .const import (
     DOMAIN,
     MAX_BACKFILL_DAYS,
     MAX_LOOKBACK_HOURS,
+    MIN_DAILY_INTERVAL,
+    MIN_TARIFF_INTERVAL,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -177,12 +179,11 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             daily_interval = user_input.get(CONF_DAILY_INTERVAL)
             tariff_interval = user_input.get(CONF_TARIFF_INTERVAL)
 
-            daily_interval = int(daily_interval) if daily_interval is not None else 1
-            tariff_interval = int(tariff_interval) if tariff_interval is not None else 1
-
-            if daily_interval < 5 or tariff_interval < 5:
-                # Protects the Glowmarkt API from being overloaded.
-                errors["base"] = "interval_too_short"
+            # Protects the Glowmarkt API from being overloaded.
+            if daily_interval is None or int(daily_interval) < MIN_DAILY_INTERVAL:
+                errors[CONF_DAILY_INTERVAL] = "daily_interval_too_short"
+            if tariff_interval is None or int(tariff_interval) < MIN_TARIFF_INTERVAL:
+                errors[CONF_TARIFF_INTERVAL] = "tariff_interval_too_short"
 
             if not errors:
                 return self.async_create_entry(data=user_input)

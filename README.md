@@ -124,9 +124,9 @@ If the data being shown is wrong, check the Bright app first. If it is also wron
 
 ## Integration Settings
 
-Once the integration is running, there is an options (settings 'cog') next to the 'Hildebrand Glow (DCC)' Hub - this lets you change the frequency at which the integration pulls the data.  Values less than five minutes are not allowed.
-- Daily usage and cost refresh (default 30 minutes): the usage data from your meter (ie readings), which is updated at most every 30 minutes on the DCC, and usually only once a day. Also sets how often the lifetime sensors refresh. Earlier installs keep the value they were set up with (15 minutes for most); change it here if you want the lighter default.
-- Tariff refresh (default 60 minutes): the daily standing charge and rate. Unless you are on a complex tariff, this will be mainly static for days. Also used to add the standing charge to Cost (today).
+Once the integration is running, there is an options (settings 'cog') next to the 'Hildebrand Glow (DCC)' Hub - this lets you change the frequency at which the integration pulls the data.  The daily refresh can't be set below 15 minutes, nor the tariff refresh below 30. Hildebrand raised concerns about the five minute polling early versions allowed, and the data doesn't change that often. If an older install was set lower, the integration uses the minimum and logs a warning until you change the setting.
+- Daily usage and cost refresh (default 30 minutes, minimum 15): the usage data from your meter (ie readings), which is updated at most every 30 minutes on the DCC, and usually only once a day. Also sets how often the lifetime sensors refresh. Earlier installs keep the value they were set up with (15 minutes for most); change it here if you want the lighter default.
+- Tariff refresh (default 60 minutes, minimum 30): the daily standing charge and rate. Unless you are on a complex tariff, this will be mainly static for days. Also used to add the standing charge to Cost (today).
 - Hourly statistics refresh (default 60 minutes, minimum 15): how often the hourly statistics are updated.
 - Hourly statistics lookback (default 72 hours, 24 to 240): how far back each refresh re-reads. Readings that reach the DCC later than this are not picked up.
 - Hourly statistics backfill (default 30 days, up to 400): how much history to import the first time. If you raise it later, the extra days are imported on the next refresh. The DCC keeps about 13 months.

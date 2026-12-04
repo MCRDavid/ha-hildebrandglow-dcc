@@ -9,6 +9,7 @@ import requests
 from custom_components.hildebrandglow_dcc import (
     _async_set_missing_unique_id,
     async_refresh_token,
+    entry_options,
 )
 from custom_components.hildebrandglow_dcc.api import (
     CannotConnect,
@@ -100,7 +101,7 @@ async def test_user_flow_errors_then_recovers(
 async def test_options_flow_rejects_short_intervals(
     recorder_mock, hass: HomeAssistant, no_setup
 ) -> None:
-    """Intervals under 5 minutes show a translated error; valid ones save."""
+    """Intervals below the minimums show a translated error; valid ones save."""
     entry = MockConfigEntry(
         domain=DOMAIN, version=6, data=USER_INPUT, options=dict(DEFAULT_OPTIONS)
     )
@@ -109,16 +110,39 @@ async def test_options_flow_rejects_short_intervals(
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_DAILY_INTERVAL: 2, CONF_TARIFF_INTERVAL: 60}
+        result["flow_id"], {CONF_DAILY_INTERVAL: 14, CONF_TARIFF_INTERVAL: 29}
     )
     assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {"base": "interval_too_short"}
+    assert result["errors"] == {
+        CONF_DAILY_INTERVAL: "daily_interval_too_short",
+        CONF_TARIFF_INTERVAL: "tariff_interval_too_short",
+    }
 
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_DAILY_INTERVAL: 30, CONF_TARIFF_INTERVAL: 60}
+        result["flow_id"], {CONF_DAILY_INTERVAL: 15, CONF_TARIFF_INTERVAL: 30}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options[CONF_DAILY_INTERVAL] == 30
+    assert entry.options[CONF_DAILY_INTERVAL] == 15
+    assert entry.options[CONF_TARIFF_INTERVAL] == 30
+
+
+def test_saved_intervals_below_minimum_are_raised(caplog) -> None:
+    """Entries saved with 5 minute polling poll at the new minimums instead."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=6,
+        data=USER_INPUT,
+        options={**DEFAULT_OPTIONS, CONF_DAILY_INTERVAL: 5, CONF_TARIFF_INTERVAL: 5},
+    )
+    options = entry_options(entry)
+    assert options[CONF_DAILY_INTERVAL] == 15
+    assert options[CONF_TARIFF_INTERVAL] == 30
+    assert "below the minimum" in caplog.text
+
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=6, data=USER_INPUT, options=dict(DEFAULT_OPTIONS)
+    )
+    assert entry_options(entry) == DEFAULT_OPTIONS
 
 
 @pytest.mark.parametrize(
