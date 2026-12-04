@@ -66,7 +66,7 @@ Let HACS download the new version and restart Home Assistant. Settings and senso
 
 ### Upgrading to 1.5.0
 
-- **Cost (today) no longer includes the standing charge** (see [Sensors](#sensors)). Automations or templates that relied on it need the Standing charge sensor added.
+- **Cost (today) now includes the standing charge exactly once a day.** Before, it was included once a day in winter but twice during British Summer Time. The cost without the standing charge is in its `cost_without_standing_charge` attribute (see [Sensors](#sensors)).
 - New **hourly statistics** for the Energy dashboard. Switch the Energy dashboard to them and remove the *Usage (today)* and *Cost (today)* sensors from it, see [Hourly statistics](#hourly-statistics-energy-dashboard).
 - New export and lifetime sensors, if your account has them.
 - Rate and Standing charge now keep long-term statistics. Rate is recorded as a measurement (mean, min and max) in GBP/kWh.
@@ -78,13 +78,13 @@ If you are upgrading from a version before 1.4, or indeed from the original Inte
 Once you've authenticated, the integration will automatically set up the following sensors for each of the smart meters on your account:
 
 - Usage (Today) - Consumption today (kWh)
-- Cost (Today) - Cost of today's consumption (GBP), excluding the standing charge
+- Cost (Today) - Cost of today's consumption plus today's standing charge (GBP). Attributes: `cost_without_standing_charge` and `standing_charge`
 - Standing Charge* - Current daily standing charge (GBP)
 - Rate* - Current tariff (GBP/kWh)
 
 The usage and cost sensors count from local midnight. They only show what has reached the DCC so far, which is often several hours behind; use the [hourly statistics](#hourly-statistics-energy-dashboard) for accurate history.
 
-From 1.5.0, Cost (Today) no longer includes the standing charge. Previously it was included once a day in winter and twice during British Summer Time. Use the Standing Charge sensor if you need it.
+Cost (Today) is worked out as the cost of today's half-hourly usage plus the standing charge from your tariff, added once per day. Before 1.5.0 it used Glow's daily totals, but those days run from midnight UTC, so during British Summer Time each local day spanned two of them and the standing charge was counted twice. If your meter has no tariff data in Glow, Cost (Today) shows the usage cost only and a warning is logged once.
 
 *The standing charge and rate sensors are disabled by default as they are less commonly used. Before enabling them, ensure the data is visible in the Bright app, or the Integration will cause errors.
 
@@ -112,7 +112,7 @@ If the data being shown is wrong, check the Bright app first. If it is also wron
 
 Once the integration is running, there is an options (settings 'cog') next to the 'Hildebrand Glow (DCC)' Hub - this lets you change the frequency at which the integration pulls the data.  Values less than five minutes are not allowed.
 - Daily usage and cost refresh (default 15 minutes): the usage data from your meter (ie readings), which is updated at most every 30 minutes on the DCC. Also sets how often the lifetime sensors refresh.
-- Tariff refresh (default 60 minutes): the daily standing charge and rate. Unless you are on a complex tariff, this will be mainly static for days. Only used while the Rate or Standing charge sensor is enabled.
+- Tariff refresh (default 60 minutes): the daily standing charge and rate. Unless you are on a complex tariff, this will be mainly static for days. Also used to add the standing charge to Cost (today).
 - Hourly statistics refresh (default 60 minutes, minimum 15): how often the hourly statistics are updated.
 - Hourly statistics lookback (default 72 hours, 24 to 240): how far back each refresh re-reads. Readings that reach the DCC later than this are not picked up.
 - Hourly statistics backfill (default 30 days, up to 400): how much history to import the first time. If you raise it later, the extra days are imported on the next refresh. The DCC keeps about 13 months.
@@ -127,7 +127,7 @@ Hildebrand does not publish a rate limit for the Glowmarkt API, so the integrati
 - Each request stays within the documented maximum range (10 days of half-hourly data, 31 days of hourly data). The hourly statistics request at most 10 days at a time, pausing one second between requests and backing off on errors or HTTP 429.
 - Glow sign-in tokens expire after 7 days, so the integration signs in again once a day.
 
-With the default settings, one electricity and one gas meter with cost data make about 36 requests an hour (about 860 a day). An export meter adds about 11 an hour. Enabling the Rate and Standing charge sensors adds 1 an hour per meter, and the reactive energy sensors about 6 an hour each. The first hourly statistics import makes 3 or 4 requests per statistic for the default 30 day backfill.
+With the default settings, one electricity and one gas meter with cost data make about 38 requests an hour (about 910 a day). An export meter adds about 11 an hour. The Rate and Standing charge sensors add nothing extra, as they share the tariff refresh Cost (today) uses. The reactive energy sensors about 6 an hour each. The first hourly statistics import makes 3 or 4 requests per statistic for the default 30 day backfill.
 
 ## Hourly statistics (Energy dashboard)
 
@@ -145,7 +145,7 @@ One statistic is created per meter resource:
 | `hildebrandglow_dcc:gas_consumption_cost_<resource id>` | GBP |
 | `hildebrandglow_dcc:electricity_export_<resource id>` (only if you export) | kWh |
 
-They are named after the meter, e.g. "Smart electricity meter usage" and "Smart electricity meter cost". They are statistics, not entities, so they don't appear in the entity list. You can find them under Developer tools → Statistics. Cost excludes the standing charge.
+They are named after the meter, e.g. "Smart electricity meter usage" and "Smart electricity meter cost". They are statistics, not entities, so they don't appear in the entity list. You can find them under Developer tools → Statistics. Cost here is the usage cost only, without the standing charge, as the Energy dashboard prices energy per kWh. Home Assistant is adding a "Fixed costs" setting to the Energy dashboard (not released as of December 2026); once it is available, you can point it at the Standing charge sensor.
 
 ### Using them in the Energy dashboard
 
