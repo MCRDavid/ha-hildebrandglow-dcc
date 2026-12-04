@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -57,7 +58,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool
         if value is None:
             value = entry.data.get(key, default)
         options[key] = int(value)
-    entry.runtime_data = GlowRuntimeData(client=glowmarkt, options=options)
+    entry.runtime_data = GlowRuntimeData(
+        client=glowmarkt,
+        options=options,
+        meters=await _async_get_meters(hass, glowmarkt),
+    )
     _LOGGER.debug("Client and options stored. Forwarding setup to platforms...")
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -86,6 +91,32 @@ async def async_refresh_token(hass: HomeAssistant, glowmarkt) -> None:
         )
     else:
         _LOGGER.debug("Renewed Glowmarkt token")
+
+
+async def _async_get_meters(
+    hass: HomeAssistant, glowmarkt: GlowClient
+) -> list[tuple[Any, list[Any]]]:
+    """Read the account's virtual entities and their resources.
+
+    Done before the platforms are set up so that a Glowmarkt outage retries
+    the whole entry. The sensor platform used to return False, which HA
+    ignores, leaving a loaded entry with no sensors until a restart.
+    """
+    try:
+        virtual_entities = await hass.async_add_executor_job(
+            glowmarkt.get_virtual_entities
+        )
+        meters = []
+        for virtual_entity in virtual_entities:
+            resources = await hass.async_add_executor_job(virtual_entity.get_resources)
+            meters.append((virtual_entity, resources))
+    except Exception as ex:  # pylint: disable=broad-except
+        # pyglowmarkt raises a bare RuntimeError for any failed request.
+        raise ConfigEntryNotReady(
+            f"Could not read the meters from Glowmarkt: {ex}"
+        ) from ex
+    _LOGGER.debug("Found %s virtual entities", len(meters))
+    return meters
 
 
 @callback
