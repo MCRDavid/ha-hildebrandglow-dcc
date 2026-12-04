@@ -37,4 +37,8 @@ Upstream is in the default HACS catalogue under the same domain, so only one of 
 5. Restart Home Assistant.
 6. **Settings > Devices & services > Add integration > Hildebrand Glow (DCC)**, and sign in with your Bright app credentials.
 
-This fork has no GitHub releases, so HACS installs the latest commit on `main` and offers updates when `main` changes. If releases are added later, HACS switches to installing releases.
+Until the fork has a published GitHub release, HACS installs the latest commit on `main` and offers updates when `main` changes. Once a release is published (`v1.5.0` is the first), HACS installs releases and offers each new release as an update.
+
+## Before anything goes upstream
+
+Every change is tested on David's own Home Assistant install first, from this fork's `main` via HACS, before a pull request is opened against upstream. Changes that touch several things are tested together and then split into one upstream pull request per topic.
