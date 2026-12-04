@@ -1,7 +1,7 @@
 # How this fork is kept mergeable with upstream
 
 - `upstream` remote: `https://github.com/jonandel/ha-hildebrandglow-dcc` (branch `main`).
-- `main` on this fork tracks upstream `main`. It only adds fork-only files under `docs/fork/`, `PROGRESS.md` and the sync workflow, so upstream changes merge in cleanly.
+- `main` on this fork tracks upstream `main`. On top it carries adopted upstream PRs (merged with merge commits, so their original commits stay identical to upstream's) and fork-only files under `docs/fork/`, `PROGRESS.md` and the sync workflow.
 - The integration keeps upstream's domain (`hildebrandglow_dcc`), folder layout, `manifest.json` codeowners and URLs, so any change can go upstream unchanged.
 
 ## Keeping main in sync
