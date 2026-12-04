@@ -86,7 +86,7 @@ The usage and cost sensors count from local midnight. They only show what has re
 
 Cost (Today) is worked out as the cost of today's half-hourly usage plus the standing charge from your tariff, added once per day. Before 1.5.0 it used Glow's daily totals, but those days run from midnight UTC, so during British Summer Time each local day spanned two of them and the standing charge was counted twice. If your meter has no tariff data in Glow, Cost (Today) shows the usage cost only and a warning is logged once.
 
-*The standing charge and rate sensors are disabled by default as they are less commonly used. Before enabling them, ensure the data is visible in the Bright app, or the Integration will cause errors.
+*The standing charge and rate sensors are disabled by default as they are less commonly used. Before enabling them, check that the Bright app shows your tariff. If Glow has no tariff for the meter, or sends one without a rate or standing charge, these sensors show as unavailable.
 
 ### Export (solar and battery)
 
@@ -159,6 +159,29 @@ They are named after the meter, e.g. "Smart electricity meter usage" and "Smart 
 The newest hours appear a few hours late, as the data reaches the DCC. Hours without data yet are left blank rather than shown as zero.
 
 The Usage (today) and Cost (today) sensors are still there for display. They are not recommended for the Energy dashboard.
+
+## Troubleshooting
+
+This integration reads the same data as the Bright app, from Hildebrand's free Glowmarkt API. Most problems start there rather than in Home Assistant, so before opening an issue, work through these checks.
+
+**The sensors are unavailable and the log says "Glowmarkt did not return ...".** Glowmarkt answered with an error or not at all. The message is logged once, the sensors show as unavailable, and a second message is logged when Glowmarkt recovers. This usually clears by itself. If it lasts, check whether the Bright app shows your data. Hildebrand has no status page; outages are announced on the [Glowmarkt forum](https://forum.glowmarkt.com).
+
+**The Bright app shows nothing either.** The problem is with your Glow or Bright account or your meter's data, not this integration. Contact Hildebrand support through the Bright app or the forum.
+
+**Sign-in fails, or Home Assistant asks you to sign in again.**
+- Open the Bright app and accept any new terms. Users and the previous maintainer report that Bright asks for this again from time to time (roughly yearly), and the API rejects the account until you do.
+- Reset your password on the Glowmarkt website and check that you can sign in there, then use the new password in Home Assistant. One user found a long password was rejected and a shorter one worked.
+
+**Sensors appear for an old address, or for meters you no longer have.** The integration sets up every meter on the Glow account. Ask Hildebrand support to remove the old installation from your account.
+
+**The rate or standing charge is wrong after a supplier switch or a price change.** Tariffs come from your supplier through the DCC, not from this integration or from Hildebrand. They can take a while to appear after a change, and some suppliers never send them.
+
+**Today's figures look low or late.**
+- Electricity readings often reach the DCC several hours late. Gas is usually later, and a gas reading can still change up to about eight hours after it first appears.
+- Export readings are typically six hours or more behind.
+- The [hourly statistics](#hourly-statistics-energy-dashboard) fill these hours in as they arrive, so the Energy dashboard catches up even when the "today" sensors lag.
+
+If none of these fit, turn on debug logging (below) and open an issue with the log.
 
 ## Debugging
 
