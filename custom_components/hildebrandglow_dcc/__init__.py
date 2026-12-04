@@ -9,7 +9,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 
@@ -38,8 +38,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool
             GlowClient, entry.data["username"], entry.data["password"]
         )
     except InvalidAuth as ex:
-        # Retrying cannot fix rejected details, so stop until the user acts.
-        raise ConfigEntryError(
+        # Retrying cannot fix rejected details: ask the user to sign in again.
+        raise ConfigEntryAuthFailed(
             "Glowmarkt rejected the email address or password"
         ) from ex
     except CannotConnect as ex:
@@ -69,7 +69,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     async def _async_refresh_token(_now: datetime) -> None:
-        await async_refresh_token(hass, glowmarkt)
+        await async_refresh_token(hass, glowmarkt, entry)
 
     entry.async_on_unload(
         async_track_time_interval(hass, _async_refresh_token, TOKEN_REFRESH_INTERVAL)
@@ -79,10 +79,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool
     return True
 
 
-async def async_refresh_token(hass: HomeAssistant, glowmarkt) -> None:
-    """Sign in again so the token never reaches its 7 day expiry."""
+async def async_refresh_token(
+    hass: HomeAssistant, glowmarkt, entry: ConfigEntry | None = None
+) -> None:
+    """Sign in again so the token never reaches its 7 day expiry.
+
+    If Glowmarkt rejects the saved details (the Bright password was changed),
+    ask the user to sign in again rather than failing quietly until restart.
+    """
     try:
         glowmarkt.token = await hass.async_add_executor_job(glowmarkt.authenticate)
+    except InvalidAuth:
+        _LOGGER.warning("Glowmarkt rejected the saved email address or password")
+        if entry is not None:
+            entry.async_start_reauth(hass)
     except Exception as ex:  # pylint: disable=broad-except
         _LOGGER.warning(
             "Could not renew the Glowmarkt token, will try again in %s: %s",
