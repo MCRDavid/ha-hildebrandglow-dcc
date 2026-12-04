@@ -30,6 +30,11 @@ CONF_BACKFILL_DAYS = "backfill_days"
 # minutes only adds load on the Glow API. Existing entries keep their saved value.
 DEFAULT_DAILY_INTERVAL = 30
 DEFAULT_TARIFF_INTERVAL = 60
+# Lowest refresh intervals the options accept. Hildebrand objected to five
+# minute polling; DCC readings are half-hourly at best and tariffs change at
+# most daily, so shorter intervals only add load on the Glow API.
+MIN_DAILY_INTERVAL = 15
+MIN_TARIFF_INTERVAL = 30
 # Hourly statistics: poll every hour, re-read the last 3 days on every poll so
 # that readings which reach the DCC late are corrected, and backfill 30 days on
 # first setup. The DCC keeps roughly 13 months of data.
@@ -38,6 +43,11 @@ DEFAULT_LOOKBACK_HOURS = 72
 DEFAULT_BACKFILL_DAYS = 30
 MAX_LOOKBACK_HOURS = 240
 MAX_BACKFILL_DAYS = 400
+
+MIN_INTERVALS = {
+    CONF_DAILY_INTERVAL: MIN_DAILY_INTERVAL,
+    CONF_TARIFF_INTERVAL: MIN_TARIFF_INTERVAL,
+}
 
 DEFAULT_OPTIONS = {
     CONF_DAILY_INTERVAL: DEFAULT_DAILY_INTERVAL,

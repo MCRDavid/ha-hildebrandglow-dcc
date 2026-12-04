@@ -53,7 +53,8 @@
             }
         },
         "error": {
-            "interval_too_short": "Refresh intervals of less than 5 minutes are not allowed, to protect the Hildebrand Glow API from being overloaded."
+            "daily_interval_too_short": "Must be at least 15 minutes. Meter readings reach Glow every 30 minutes at best, and faster polling only adds load on the Hildebrand Glow API.",
+            "tariff_interval_too_short": "Must be at least 30 minutes. Tariffs change at most once a day, and faster polling only adds load on the Hildebrand Glow API."
         }
     }
 }

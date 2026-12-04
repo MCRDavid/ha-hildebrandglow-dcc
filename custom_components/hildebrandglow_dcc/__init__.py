@@ -15,7 +15,7 @@ from homeassistant.helpers.event import async_track_time_interval
 
 from .api import CannotConnect, GlowClient, InvalidAuth
 from .config_flow import ConfigFlow, account_id
-from .const import DEFAULT_OPTIONS, DOMAIN
+from .const import DEFAULT_OPTIONS, DOMAIN, MIN_INTERVALS
 from .data import GlowConfigEntry, GlowRuntimeData
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,6 +25,29 @@ PLATFORMS: list[Platform] = [Platform.SENSOR]
 # Glowmarkt tokens expire after 7 days and pyglowmarkt never renews them, so
 # the shared client signs in again once a day, well before expiry.
 TOKEN_REFRESH_INTERVAL = timedelta(days=1)
+
+
+def entry_options(entry: ConfigEntry) -> dict[str, int]:
+    """Return the entry's options, filling defaults and enforcing minimums."""
+    options: dict[str, int] = {}
+    for key, default in DEFAULT_OPTIONS.items():
+        value = entry.options.get(key)
+        if value is None:
+            value = entry.data.get(key, default)
+        options[key] = int(value)
+        minimum = MIN_INTERVALS.get(key)
+        if minimum is not None and options[key] < minimum:
+            # Saved before the minimum was raised: poll no faster than allowed.
+            _LOGGER.warning(
+                "%s of %s minutes is below the minimum of %s; using %s. "
+                "Change it in the integration's options to remove this warning",
+                key,
+                options[key],
+                minimum,
+                minimum,
+            )
+            options[key] = minimum
+    return options
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool:
@@ -52,12 +75,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool
 
     # Keep the client and options on the entry, using options flow values if
     # they exist. HA drops runtime_data when the entry unloads.
-    options: dict[str, int] = {}
-    for key, default in DEFAULT_OPTIONS.items():
-        value = entry.options.get(key)
-        if value is None:
-            value = entry.data.get(key, default)
-        options[key] = int(value)
+    options = entry_options(entry)
     entry.runtime_data = GlowRuntimeData(
         client=glowmarkt,
         options=options,
