@@ -50,7 +50,11 @@ from .const import (
     LIFETIME_MAX_CATCHUP_DAYS,
 )
 from .data import GlowConfigEntry
-from .hourly_statistics import STATISTICS_CLASSIFIERS, HourlyStatisticsImporter
+from .hourly_statistics import (
+    STATISTICS_CLASSIFIERS,
+    HourlyStatisticsImporter,
+    usage_reading,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -348,8 +352,11 @@ async def daily_data(
         return DailyTotal(
             value=days.get(today_start.date(), 0.0), start=today_start, days=days
         )
+    # Energy half-hours are floored at zero one by one (see usage_reading);
+    # cost is summed as reported, since it can genuinely be negative.
+    clamp = usage_reading if not resource.classifier.endswith(".cost") else float
     total = sum(
-        reading[1].value
+        clamp(reading[1].value)
         for reading in readings
         if reading[1] is not None and reading[1].value is not None
     )
@@ -375,7 +382,8 @@ def _per_day_totals(readings, first: date, last: date) -> dict[date, float]:
             continue
         day = dt_util.as_local(when).date()
         if day in totals:
-            totals[day] += float(value.value)
+            # Only energy resources have lifetime sensors, so always floored.
+            totals[day] += usage_reading(value.value)
     return totals
 
 

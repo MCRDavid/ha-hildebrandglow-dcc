@@ -61,8 +61,8 @@ STATISTICS_CLASSIFIERS = (
 
 HOUR = timedelta(hours=1)
 HALF_HOUR = timedelta(minutes=30)
-# Glowmarkt allows up to 31 days of hourly (PT1H) data per request. 10 days
-# keeps each response small and is well inside that limit.
+# Readings are fetched half-hourly (PT30M), for which the Glowmarkt API allows
+# at most 10 days per request.
 CHUNK = timedelta(days=10)
 # If no row is found in the hour just before the window, look this far back.
 SUM_LOOKUP_FALLBACK = timedelta(days=31)
@@ -119,6 +119,19 @@ def statistic_metadata(stat_id: str, name: str, classifier: str) -> StatisticMet
     return metadata  # type: ignore[return-value]
 
 
+def usage_reading(value: float) -> float:
+    """Return a half-hour energy reading, counting a negative one as zero.
+
+    Meters that also export can report usage net of export, so a half-hour can
+    arrive negative. Hildebrand's overnight processing replaces those with zero,
+    so they are zeroed here too; otherwise Usage (today) could fall, which a
+    ``TOTAL_INCREASING`` sensor reads as a meter reset, and the statistics could
+    book a negative hour. Cost is never floored: with tariffs such as Octopus
+    Agile a half-hour can genuinely cost less than nothing.
+    """
+    return max(0.0, float(value))
+
+
 def floor_hour(when: datetime) -> datetime:
     """Return the start of the UTC hour containing ``when``."""
     return when.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
@@ -130,6 +143,7 @@ def build_hourly_statistics(
     window_end: datetime,
     start_sum: float,
     scale: float = 1.0,
+    floor_at_zero: bool = False,
 ) -> list[StatisticData]:
     """Turn readings into hourly statistic rows with a running sum.
 
@@ -143,6 +157,9 @@ def build_hourly_statistics(
     can find the sum just before its window. Hours after the last one with
     data are left unwritten rather than shown as zero. ``scale`` converts
     units, e.g. ``0.01`` for pence to pounds.
+
+    ``floor_at_zero`` counts each negative reading as zero before it is added
+    to its hour. Use it for energy, never for cost: see ``usage_reading``.
     """
     window_start = floor_hour(window_start)
     hours: dict[datetime, float | None] = {}
@@ -153,7 +170,8 @@ def build_hourly_statistics(
         if value is None:
             hours.setdefault(hour, None)
         else:
-            hours[hour] = (hours.get(hour) or 0.0) + float(value) * scale
+            value = usage_reading(value) if floor_at_zero else float(value)
+            hours[hour] = (hours.get(hour) or 0.0) + value * scale
 
     with_data = [hour for hour, value in hours.items() if value is not None]
     if not with_data:
@@ -184,7 +202,10 @@ def _api_time(when: datetime) -> str:
 def _request_readings(
     client, resource_id: str, start: datetime, end: datetime
 ) -> tuple[int, Any, str | None]:
-    """GET hourly readings for [start, end). Runs in the executor.
+    """GET half-hourly readings for [start, end). Runs in the executor.
+
+    Half-hours, not hours, so that a negative half-hour can be zeroed on its
+    own before it is added to its hour (see ``usage_reading``).
 
     pyglowmarkt's ``get_readings`` turns every non-200 response into a bare
     ``RuntimeError``, which hides 429s and 5xxs, so the request is made here on
@@ -194,7 +215,7 @@ def _request_readings(
     params = {
         "from": _api_time(start),
         "to": _api_time(end - HALF_HOUR),
-        "period": "PT1H",
+        "period": "PT30M",
         "function": "sum",
         "offset": 0,
         "nulls": 1,
@@ -256,7 +277,7 @@ async def _async_request_with_retry(
 async def async_fetch_hourly(
     hass: HomeAssistant, client, resource_id: str, start: datetime, end: datetime
 ) -> tuple[list[tuple[datetime, float | None]], str | None]:
-    """Fetch hourly readings for [start, end), split into API-sized chunks.
+    """Fetch half-hourly readings for [start, end), split into API-sized chunks.
 
     Returns the readings and the units Glowmarkt reported ("kWh" or "pence").
     Raises GlowmarktApiError if any chunk fails, so that a partial result is
@@ -380,7 +401,12 @@ class HourlyStatisticsImporter:
             rows_end = min(end, limit + HOUR)
         scale = 0.01 if units == "pence" else 1.0
         rows = build_hourly_statistics(
-            readings, window_start, rows_end, start_sum, scale
+            readings,
+            window_start,
+            rows_end,
+            start_sum,
+            scale,
+            floor_at_zero=not _is_cost(source),
         )
         if rows and not _is_cost(source):
             self._usage_until[source.resource.classifier] = rows[-1]["start"]

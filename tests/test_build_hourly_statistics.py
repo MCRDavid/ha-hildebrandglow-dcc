@@ -11,6 +11,7 @@ from custom_components.hildebrandglow_dcc.hourly_statistics import (
     floor_hour,
     statistic_id,
     statistic_metadata,
+    usage_reading,
 )
 from homeassistant.components.recorder.models import StatisticMeanType
 
@@ -211,3 +212,39 @@ def test_statistic_metadata():
     )
     assert cost["unit_of_measurement"] == "GBP"
     assert cost["unit_class"] is None
+
+
+def test_negative_half_hours_count_as_zero_for_energy():
+    """Each negative half-hour is zeroed before it is added to its hour.
+
+    Export meters can report usage net of export. Hildebrand zeroes negative
+    half-hours overnight; the hour must not fall below its positive half.
+    """
+    start = utc(2026, 11, 10, 0)
+    half = timedelta(minutes=30)
+    readings = [
+        (start, -0.2),
+        (start + half, 0.5),
+        (start + H, -0.1),
+        (start + H + half, -0.3),
+    ]
+    rows = build_hourly_statistics(
+        readings, start, start + 2 * H, 10.0, floor_at_zero=True
+    )
+    assert [r["state"] for r in rows] == [pytest.approx(0.5), 0.0]
+    assert [r["sum"] for r in rows] == [pytest.approx(10.5), pytest.approx(10.5)]
+
+
+def test_negative_cost_is_kept():
+    """Cost is not floored: a half-hour can genuinely cost less than nothing."""
+    start = utc(2026, 11, 10, 0)
+    readings = [(start, -2.0), (start + timedelta(minutes=30), 5.0)]
+    rows = build_hourly_statistics(readings, start, start + H, 0.0, scale=0.01)
+    assert rows[0]["state"] == pytest.approx(0.03)
+
+
+def test_usage_reading():
+    """Negative energy readings become zero; others pass through as floats."""
+    assert usage_reading(-0.4) == 0.0
+    assert usage_reading(0) == 0.0
+    assert usage_reading(1.25) == 1.25
