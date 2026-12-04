@@ -42,4 +42,6 @@ Until the fork has a published GitHub release, HACS installs the latest commit o
 
 ## Before anything goes upstream
 
+Upstream pull requests must not carry anything fork-only: `docs/fork/` (including audit notes), `PROGRESS.md`, the "About this fork" block at the top of `README.md`, and `.github/workflows/sync-upstream.yml`. Build each upstream branch from `upstream/main` and cherry-pick only the integration changes, then check the diff before opening the PR.
+
 Every change is tested on David's own Home Assistant install first, from this fork's `main` via HACS, before a pull request is opened against upstream. Changes that touch several things are tested together and then split into one upstream pull request per topic.

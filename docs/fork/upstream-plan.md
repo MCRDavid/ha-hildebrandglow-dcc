@@ -1,6 +1,6 @@
 # Plan: offering fork work upstream, and running the fork on its own
 
-Written 4 December 2026, fork `main` at `fc59234` (v1.5.0 plus PR #13). Upstream `main` is still `a195538` (9 October 2025).
+Written 4 December 2026, fork `main` at `822c346` (v1.5.0 plus PRs #13, #14 and #16). Upstream `main` is still `a195538` (9 October 2025).
 
 ## Short answers
 
@@ -22,7 +22,7 @@ Written 4 December 2026, fork `main` at `fc59234` (v1.5.0 plus PR #13). Upstream
 ### Stage 0: before anything is sent
 
 - David's live test of fork `main` passes.
-- Fork PR #14 (Cost (today) with the standing charge once per local day) is decided and, if merged, tested too, since it changes #89's behaviour.
+- Fork PR #14 (Cost (today) with the standing charge once per local day, merged 4 December) is tested too, since it changes #89's behaviour.
 - Open one upstream issue introducing the fork and listing the PRs below, so the maintainer can say which they want and in what shape. This avoids sending work they would reject.
 
 ### Stage 1: support the PRs others already opened upstream
@@ -48,9 +48,10 @@ Most of what fork `main` carries is other people's open upstream PRs, adopted un
 | E1 | Export and reactive energy sensors | `upstream/main` or the maintainer's `Export-and-lifetime-sensors-testing` branch | Medium | The maintainer's own work, so ask in the Stage 0 issue how they want it back. Keep the 1.6.0 beta unique IDs. |
 | E2 | Lifetime sensors | After E1 | Medium | Mention the API cost and the "share readings" proposal. |
 | E3 | Export in hourly statistics (Return to grid) | After #89 and E1 | Small | Needs #89's importer. |
-| F | Cost (today) includes the standing charge once per local day | After #89 | Small | Only if fork PR #14 merges. Behaviour change on top of #89, so raise it in an issue or on #89 first. |
+| F | Cost (today) includes the standing charge once per local day (fork PR #14) | After #89 | Small | Behaviour change on top of #89, so raise it in an issue or on #89 first. |
 | G | Correct the "about 10 days" PT1H comment | After #89 | Tiny | Or a review comment on #89. |
-| H | Later work: quality scale fixes, shared readings, 30 minute default | Each from `upstream/main` | Small each | One PR per item, in the order their fork threads finish and are tested. |
+| H | Sign-in errors told apart from outages (fork PR #16), then the rest of the quality scale series (reauth, unique config entry, `runtime_data`, translated names) | After #91 | Small each | One upstream PR per fork PR; the quality scale thread already cuts them that way. |
+| I | Later work: shared readings, 30 minute default | Each from `upstream/main` | Small each | One PR per item, in the order their fork threads finish and are tested. |
 
 A, B and C can go as soon as Stage 0 is done, because they do not depend on any upstream PR. Everything else waits for the PR it builds on; there is no point stacking PRs on unmerged upstream work.
 
