@@ -8,3 +8,11 @@ Fork-only file. See `docs/fork/fork-workflow.md` for how the fork is kept mergea
 - Reviewed upstream open issues and PRs: `docs/fork/upstream-review.md`.
 - Added daily `Sync upstream` workflow and fork workflow / install notes.
 - Checked Home Assistant (2026.12.0): integration not installed, no config entries, HACS (Marketplace) running with GitHub connected.
+- David enabled Issues and topics on the fork. HACS validation now passes 10 of 10 once brand images are present.
+- Merged into fork `main` (merge commits, so upstream commit SHAs are kept for upstreaming):
+  - PR #3: brand images in `custom_components/hildebrandglow_dcc/brand/`, README typo (upstream #93, #88), dev dependency bumps.
+  - PR #4: upstream #89, accurate Energy dashboard (PT30M daily totals, hourly statistics, `last_reset` on Cost today). Cost today excludes the standing charge, as upstream.
+  - PR #5: upstream #91, HandyHat config entry migration.
+  - PR #2: upstream #67, long-term statistics for Rate and Standing charge.
+  - Dependabot #7, #8, #9 (actions/checkout 7, black 26.10.1, isort 9.0.2).
+- Pending: PR #6 (export, reactive and lifetime sensors), dependabot #10 (pylint 4.1.5, fixes a security alert), first fork release.

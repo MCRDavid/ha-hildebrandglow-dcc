@@ -39,6 +39,17 @@ Reviewed 4 December 2026. Upstream `main` is at `a195538` (9 October 2025), and 
 | #82 | Usage in Bright app does not match HA | Possibly #85/#89 (daily totals from PT30M). |
 | #71 | Energy dashboard costs negative and mismatched | #90, #89 |
 
+## Status in this fork (4 December 2026)
+
+| Upstream | Fork PR | State |
+|---|---|---|
+| #93 branding, #88 typo | #3 | Merged |
+| #89 (includes #85, #90) | #4 | Merged |
+| #91 | #5 | Merged |
+| #67 | #2 | Merged |
+| Export-and-lifetime-sensors-testing branch | #6 | Open |
+| Dependabot #53, #64, #66, #70 | #3, #7, #8, #9, #10 | Merged or open in fork |
+
 ## Suggested separate pieces of work
 
 1. **Energy dashboard accuracy**: adopt #89 (which includes #85 and #90's fix). Biggest change, most user value, closes or helps #71, #82, #83, #84.
