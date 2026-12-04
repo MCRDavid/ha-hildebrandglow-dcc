@@ -5,16 +5,14 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import logging
 
-from glowmarkt import BrightClient
-import requests
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 
+from .api import CannotConnect, GlowClient, InvalidAuth
 from .config_flow import ConfigFlow
 from .const import DEFAULT_OPTIONS, DOMAIN
 
@@ -35,21 +33,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         _LOGGER.debug("Authenticating with Glowmarkt API...")
         glowmarkt = await hass.async_add_executor_job(
-            BrightClient, entry.data["username"], entry.data["password"]
+            GlowClient, entry.data["username"], entry.data["password"]
         )
-    except requests.exceptions.HTTPError as ex:
-        _LOGGER.error(
-            "HTTP error during API authentication: Status Code %s - %s",
-            ex.response.status_code,
-            ex,
-        )
-        raise ConfigEntryNotReady(f"HTTP Error: {ex.response.status_code}") from ex
-    except requests.Timeout as ex:
-        _LOGGER.error("Timeout during API authentication: %s", ex)
-        raise ConfigEntryNotReady(f"Timeout: {ex}") from ex
-    except requests.exceptions.ConnectionError as ex:
-        _LOGGER.error("Connection error during API authentication: %s", ex)
-        raise ConfigEntryNotReady(f"Cannot connect: {ex}") from ex
+    except InvalidAuth as ex:
+        # Retrying cannot fix rejected details, so stop until the user acts.
+        raise ConfigEntryError(
+            "Glowmarkt rejected the email address or password"
+        ) from ex
+    except CannotConnect as ex:
+        raise ConfigEntryNotReady(f"Cannot connect to Glowmarkt: {ex}") from ex
     except Exception as ex:  # pylint: disable=broad-except
         _LOGGER.exception("Unexpected exception during API authentication: %s", ex)
         raise ConfigEntryNotReady(f"Unexpected exception: {ex}") from ex

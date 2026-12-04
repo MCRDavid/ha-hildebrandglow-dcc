@@ -6,7 +6,6 @@
         "error": {
             "cannot_connect": "Failed to connect",
             "invalid_auth": "Invalid authentication",
-            "timeout_connect": "Timeout establishing connection",
             "unknown": "Unexpected error"
         },
         "step": {
@@ -15,7 +14,12 @@
                     "password": "Password",
                     "username": "Email"
                 },
-                "title": "Hildebrand Glow (DCC) API access"
+                "title": "Hildebrand Glow (DCC) API access",
+                "description": "Sign in with the email address and password you use for the Bright app.",
+                "data_description": {
+                    "username": "The email address of your Bright app account.",
+                    "password": "The password of your Bright app account."
+                }
             }
         }
     },
