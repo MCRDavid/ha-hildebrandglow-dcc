@@ -71,17 +71,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     async def _async_refresh_token(_now: datetime) -> None:
-        """Sign in again so the token never reaches its 7 day expiry."""
-        try:
-            glowmarkt.token = await hass.async_add_executor_job(glowmarkt.authenticate)
-        except Exception as ex:  # pylint: disable=broad-except
-            _LOGGER.warning(
-                "Could not renew the Glowmarkt token, will try again in %s: %s",
-                TOKEN_REFRESH_INTERVAL,
-                ex,
-            )
-        else:
-            _LOGGER.debug("Renewed Glowmarkt token")
+        await async_refresh_token(hass, glowmarkt)
 
     entry.async_on_unload(
         async_track_time_interval(hass, _async_refresh_token, TOKEN_REFRESH_INTERVAL)
@@ -89,6 +79,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     _LOGGER.debug("Finished async_setup_entry successfully.")
     return True
+
+
+async def async_refresh_token(hass: HomeAssistant, glowmarkt) -> None:
+    """Sign in again so the token never reaches its 7 day expiry."""
+    try:
+        glowmarkt.token = await hass.async_add_executor_job(glowmarkt.authenticate)
+    except Exception as ex:  # pylint: disable=broad-except
+        _LOGGER.warning(
+            "Could not renew the Glowmarkt token, will try again in %s: %s",
+            TOKEN_REFRESH_INTERVAL,
+            ex,
+        )
+    else:
+        _LOGGER.debug("Renewed Glowmarkt token")
 
 
 def _current_unique_id(entity: er.RegistryEntry) -> str | None:

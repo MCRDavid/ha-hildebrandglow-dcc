@@ -62,6 +62,10 @@ STATISTICS_FIRST_RUN_DELAY = 60
 # Readings can still be polled more often; only the catch-up is throttled.
 CATCHUP_MIN_INTERVAL = timedelta(minutes=30)
 
+# Meters already warned about having no tariff, so the warning isn't repeated
+# every hour now that Cost (today) reads the tariff for the standing charge.
+_NO_TARIFF_WARNED: set[str] = set()
+
 
 @dataclass
 class DailyTotal:
@@ -362,8 +366,12 @@ async def tariff_data(hass: HomeAssistant, resource):
         return tariff
     except UnboundLocalError:
         supply = supply_type(resource)
+        if resource.id in _NO_TARIFF_WARNED:
+            _LOGGER.debug("Still no tariff data for %s meter", supply)
+            return None
+        _NO_TARIFF_WARNED.add(resource.id)
         _LOGGER.warning(
-            "No tariff data found for %s meter (id: %s). If you don't see tariff data for this meter in the Bright app, please disable the associated rate and standing charge sensors",
+            "No tariff data found for %s meter (id: %s), so Cost (today) will not include the standing charge. If you don't see tariff data for this meter in the Bright app, please disable the associated rate and standing charge sensors",
             supply,
             resource.id,
         )
@@ -479,7 +487,14 @@ class Usage(GlowDCCSensor):
 
 
 class Cost(GlowDCCSensor):
-    """Sensor usage for daily cost."""
+    """Today's cost: usage cost so far plus one day's standing charge.
+
+    Usage cost is summed from half-hourly readings, which are placed in the
+    right local day whatever the clock change. The standing charge comes from
+    the meter's tariff and is added exactly once per local day. Glowmarkt's
+    own daily (P1D) cost cannot be used for this: its days run from UTC
+    midnight, so during British Summer Time a local day spans two of them.
+    """
 
     _attr_device_class = SensorDeviceClass.MONETARY
     _attr_has_entity_name = True
@@ -493,19 +508,59 @@ class Cost(GlowDCCSensor):
         """Initialize the sensor."""
         super().__init__(coordinator, resource, virtual_entity)
         self.meter = None
+        self.tariff_coordinator: TariffCoordinator | None = None
+        self._usage: DailyTotal | None = None
         self._attr_unique_id = f"{resource.id}_cost_today"
         _LOGGER.debug("Created Cost sensor with unique_id: %s", self._attr_unique_id)
 
+    async def async_added_to_hass(self) -> None:
+        """Also follow the tariff, for the standing charge."""
+        await super().async_added_to_hass()
+        if self.tariff_coordinator is not None:
+            self.async_on_remove(
+                self.tariff_coordinator.async_add_listener(self._handle_tariff_update)
+            )
+
+    @callback
+    def _handle_tariff_update(self) -> None:
+        """Recalculate when the tariff changes."""
+        if self._usage is not None:
+            self._recalculate()
+            self.async_write_ha_state()
+
+    def _standing_charge(self) -> float | None:
+        """Return today's standing charge in GBP, if the tariff is known."""
+        if self.tariff_coordinator is None or not self.tariff_coordinator.data:
+            return None
+        try:
+            pence = float(
+                self.tariff_coordinator.data.current_rates.standing_charge.value
+            )
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return pence / 100
+
     @callback
     def _update_native_value(self, data: DailyTotal) -> None:
-        """Set the native value for cost sensor from coordinator data.
+        """Set the native value for cost sensor from coordinator data."""
+        self._usage = data
+        self._recalculate()
+
+    def _recalculate(self) -> None:
+        """Combine usage cost and the standing charge.
 
         last_reset marks the local midnight the total is counted from, so the
         recorder starts a new cycle at midnight instead of booking the drop
         back to zero as a negative cost.
         """
-        self._attr_native_value = round(data.value / 100, 2)
-        self._attr_last_reset = data.start
+        usage = self._usage.value / 100
+        standing = self._standing_charge()
+        self._attr_native_value = round(usage + (standing or 0.0), 2)
+        self._attr_last_reset = self._usage.start
+        self._attr_extra_state_attributes = {
+            "cost_without_standing_charge": round(usage, 2),
+            "standing_charge": round(standing, 4) if standing is not None else None,
+        }
 
 
 class ExportUsage(GlowDCCSensor):
@@ -1056,6 +1111,9 @@ async def async_setup_entry(
                     daily_coordinators[coordinator_key], resource, virtual_entity
                 )
                 cost_sensor.meter = meters["gas.consumption"]
+                cost_sensor.tariff_coordinator = tariff_coordinators.get(
+                    f"{virtual_entity.id}_{GAS_CONSUMPTION_CLASSIFIER}"
+                )
                 entities.append(cost_sensor)
                 _LOGGER.debug("Added Gas Cost sensor to list.")
             elif resource.classifier == "electricity.consumption.cost":
@@ -1073,6 +1131,9 @@ async def async_setup_entry(
                     daily_coordinators[coordinator_key], resource, virtual_entity
                 )
                 cost_sensor.meter = meters["electricity.consumption"]
+                cost_sensor.tariff_coordinator = tariff_coordinators.get(
+                    f"{virtual_entity.id}_{ELEC_CONSUMPTION_CLASSIFIER}"
+                )
                 entities.append(cost_sensor)
                 _LOGGER.debug("Added Electricity Cost sensor to list.")
 
