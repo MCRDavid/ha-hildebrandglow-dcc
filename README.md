@@ -9,14 +9,23 @@ Home Assistant integration for energy consumption data from UK SMETS (Smart) met
 The original from (HandyHat) of this project is now declared as abandoned, so after the local tweaks Ive been making over the last 24 months, and into the future, I decided to create my own fork, and release it.
 The idea is that this new Repo will be a place where the community of users can contribute, and collectively we can improve this Integration.
 
+> **About this fork (MCRDavid/ha-hildebrandglow-dcc).** This fork tracks [jonandel/ha-hildebrandglow-dcc](https://github.com/jonandel/ha-hildebrandglow-dcc) and adds upstream pull requests that have not been merged there yet: accurate Energy dashboard statistics (#89), migration from the HandyHat integration (#91), long-term statistics for the tariff sensors (#67), export and lifetime sensors, and the new brand images (#93). It uses the same domain, so it replaces upstream rather than sitting beside it. To install it, add `https://github.com/MCRDavid/ha-hildebrandglow-dcc` to HACS as a custom repository (type **Integration**); full steps are in [docs/fork/fork-workflow.md](docs/fork/fork-workflow.md).
+
 Note: in order to create debugging information as the integration is setup, then you need to configure the logger (for debug) as defined below - ie BEFORE, you 'Add Integration'.
 Please Note: in this version of the Integration, the devices and sensors are defined once the integration is setup (the part where you have added the integration, and then entered your Glow username and Password).  
-The sensors will immediately appear as 'unavailable' for about five second whilst the Glow API is polled for your first set of data - the next poll is set at 15 minutes, and 60 minutes for the Tarrif data (see below on Integration Settings).
+The sensors will immediately appear as 'unavailable' for about five seconds whilst the Glow API is polled for your first set of data - the next poll is set at 15 minutes, and 60 minutes for the tariff data (see below on Integration Settings).
 
 
 ## Installation
 
-Note: if you had the previous Integration (by HandyHat, and now abandoned) installed, it is strongly advised to remove it, and ensure you perform a full Home Assistant reboot before installing this, to avoid orphaned devices and sensors.
+### Coming from the original HandyHat integration
+
+The original integration (by HandyHat, now abandoned) uses the same domain, so this one can be installed over it and keeps your existing sensors:
+
+1. In HACS, remove the HandyHat repository. Do **not** delete the *Hildebrand Glow (DCC)* entry under Settings > Devices & services.
+2. Install this integration as below and restart Home Assistant.
+
+On start-up the old configuration is migrated: the usage, cost, rate and standing charge sensors keep their entity IDs, history and Energy dashboard settings. If a sensor with the new ID already exists (for example because you added this integration separately before), the old one is left alone and a warning is logged.
 
 ### Automated installation through HACS
 
@@ -53,8 +62,14 @@ Once added, the integration will attempt to setup by taking your BRIGHT credenti
 
 ## Upgrading
 
-If upgrading from an older version of this integration, e.g when pushed from HACS, you may need to delete the integration, and then re add it to update the configurations (which get cached).
-To do this, let HACS download the new version, and then restart Home Assistant (as HACS does for you).  Then in Settings/Integrations, open this Integration, and if there are errors reported, select 'Delete' from the three dots next to the 'Hildebrand Glow (DCC)' Hub. Then do a restart of Home Assistant.  Then go back into Integrations, and 'Add Integration' and add this integration again.  That will prompt HA to re-setup everything.
+Let HACS download the new version and restart Home Assistant. Settings and sensors are carried over, so there is normally no need to delete and re-add the integration. Only do that if the integration reports errors after the restart: delete the 'Hildebrand Glow (DCC)' hub from Settings > Devices & services, restart, then add the integration again.
+
+### Upgrading to 1.5.0
+
+- **Cost (today) no longer includes the standing charge** (see [Sensors](#sensors)). Automations or templates that relied on it need the Standing charge sensor added.
+- New **hourly statistics** for the Energy dashboard. Switch the Energy dashboard to them and remove the *Usage (today)* and *Cost (today)* sensors from it, see [Hourly statistics](#hourly-statistics-energy-dashboard).
+- New export and lifetime sensors, if your account has them.
+- Rate and Standing charge now keep long-term statistics. Rate is recorded as a measurement (mean, min and max) in GBP/kWh.
 
 If you are upgrading from a version before 1.4, or indeed from the original Integration Repo, then you will note the sensor names will be changed - this is due to the sensors now have the device name added, for those users that have more than one 'installation'.  Where the sensor names change, your old sensors will remain (but eventually be orphaned by Home Assistant onec they get 'stale').  You may have to investigate and adjust any historic use for example, if you wish to keep long term stats.
 
@@ -69,7 +84,7 @@ Once you've authenticated, the integration will automatically set up the followi
 
 The usage and cost sensors count from local midnight. They only show what has reached the DCC so far, which is often several hours behind; use the [hourly statistics](#hourly-statistics-energy-dashboard) for accurate history.
 
-From 1.4.2, Cost (Today) no longer includes the standing charge. Previously it was included once a day in winter and twice during British Summer Time. Use the Standing Charge sensor if you need it.
+From 1.5.0, Cost (Today) no longer includes the standing charge. Previously it was included once a day in winter and twice during British Summer Time. Use the Standing Charge sensor if you need it.
 
 *The standing charge and rate sensors are disabled by default as they are less commonly used. Before enabling them, ensure the data is visible in the Bright app, or the Integration will cause errors.
 
@@ -96,13 +111,23 @@ If the data being shown is wrong, check the Bright app first. If it is also wron
 ## Integration Settings
 
 Once the integration is running, there is an options (settings 'cog') next to the 'Hildebrand Glow (DCC)' Hub - this lets you change the frequency at which the integration pulls the data.  Values less than five minutes are not allowed.
-- Daily_refresh: This is the usage data from your meter (ie readings) - is updated at most every 30 mins on the DCC
-- Tarrif_refresh: This is the daily standing charge, and tarrif data - Unless you are on a complex tarrif, this will be mainly static for days.
+- Daily usage and cost refresh (default 15 minutes): the usage data from your meter (ie readings), which is updated at most every 30 minutes on the DCC. Also sets how often the lifetime sensors refresh.
+- Tariff refresh (default 60 minutes): the daily standing charge and rate. Unless you are on a complex tariff, this will be mainly static for days. Only used while the Rate or Standing charge sensor is enabled.
 - Hourly statistics refresh (default 60 minutes, minimum 15): how often the hourly statistics are updated.
 - Hourly statistics lookback (default 72 hours, 24 to 240): how far back each refresh re-reads. Readings that reach the DCC later than this are not picked up.
 - Hourly statistics backfill (default 30 days, up to 400): how much history to import the first time. If you raise it later, the extra days are imported on the next refresh. The DCC keeps about 13 months.
   
-Please note: Do not set these parameters too frequently, as the data is only updated on the DCC (at very best) every 30 minutes or so.  If you set the 'refresh intervals' too high, you will overload the API, but will not obtain higher refresh rates in your Home Assistant.
+Please note: Do not set these intervals too short, as the data is only updated on the DCC (at very best) every 30 minutes or so. Shorter intervals add load on the Glow API without giving you fresher data.
+
+### API usage
+
+Hildebrand does not publish a rate limit for the Glowmarkt API, so the integration follows the guidance it does give:
+
+- It asks Glow to fetch missing readings from the DCC (a "catch-up") at most once every 30 minutes per meter resource, as Hildebrand recommends, however short the refresh interval.
+- Each request stays within the documented maximum range (10 days of half-hourly data, 31 days of hourly data). The hourly statistics request at most 10 days at a time, pausing one second between requests and backing off on errors or HTTP 429.
+- Glow sign-in tokens expire after 7 days, so the integration signs in again once a day.
+
+With the default settings, one electricity and one gas meter with cost data make about 36 requests an hour (about 860 a day). An export meter adds about 11 an hour. Enabling the Rate and Standing charge sensors adds 1 an hour per meter, and the reactive energy sensors about 6 an hour each. The first hourly statistics import makes 3 or 4 requests per statistic for the default 30 day backfill.
 
 ## Hourly statistics (Energy dashboard)
 
@@ -168,7 +193,7 @@ This will install `black`, `homeassistant`, `isort`, `pyglowmarkt`, `pylint` and
 pytest
 ```
 
-The tests cover building hourly statistics (late data, gaps, clock changes, pence to pounds), the importer against a real recorder (backfill, restarts, failed polls), Glowmarkt retries and back-off, and setting up the integration with a fake client.
+The tests cover building hourly statistics (late data, gaps, clock changes, pence to pounds), the importer against a real recorder (backfill, restarts, failed polls), Glowmarkt retries and back-off, catch-up throttling and token renewal, export and lifetime sensors, HandyHat migration, and setting up the integration with a fake client.
 
 ### Code Style
 

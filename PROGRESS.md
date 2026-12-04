@@ -18,3 +18,4 @@ Fork-only file. See `docs/fork/fork-workflow.md` for how the fork is kept mergea
 - Pending: PR #6 (export, reactive and lifetime sensors), dependabot #10 (pylint 4.1.5, fixes a security alert), first fork release.
 - Merged PR #6 (export, reactive and lifetime sensors), dependabot #10 (pylint 4.1.5) and PR #1 (fork docs).
 - Bumped manifest to 1.5.0 for the first fork release `v1.5.0`. Chosen to sit above upstream's released 1.4.x and below its 1.6.0 betas, so the fork never claims an upstream version number it does not match.
+- Audited docs, Glow API use and merged changes: `docs/fork/audit-2026-12-04.md` (branch `claude/project-thread-7176fv`). Fixes: DCC catch-up at most every 30 minutes per resource, daily Glowmarkt token renewal, translated options error, README brought up to date for 1.5.0. 61 tests pass. Needs testing on David's install before anything goes upstream.

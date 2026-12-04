@@ -145,7 +145,8 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             tariff_interval = int(tariff_interval) if tariff_interval is not None else 1
 
             if daily_interval < 5 or tariff_interval < 5:
-                errors["base"] = "Intervals of less than 5 minutes are not allowed to protect the Hildebrand Glow API from being overloaded."
+                # Protects the Glowmarkt API from being overloaded.
+                errors["base"] = "interval_too_short"
             
             if not errors:
                 return self.async_create_entry(data=user_input)

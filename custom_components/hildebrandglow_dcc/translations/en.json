@@ -36,6 +36,9 @@
                     "backfill_days": "How much history to import on first setup. Raising it later imports the extra days on the next refresh. The DCC keeps about 13 months."
                 }
             }
+        },
+        "error": {
+            "interval_too_short": "Refresh intervals of less than 5 minutes are not allowed, to protect the Hildebrand Glow API from being overloaded."
         }
     }
 }

@@ -57,6 +57,11 @@ _LOGGER = logging.getLogger(__name__)
 # time as the first daily and tariff refreshes.
 STATISTICS_FIRST_RUN_DELAY = 60
 
+# Hildebrand's guidance is to ask the DCC to catch up at most once every 30
+# minutes per resource, as 30 minutes is the finest granularity of DCC data.
+# Readings can still be polled more often; only the catch-up is throttled.
+CATCHUP_MIN_INTERVAL = timedelta(minutes=30)
+
 
 @dataclass
 class DailyTotal:
@@ -75,6 +80,7 @@ class DataCoordinator(DataUpdateCoordinator):
     def __init__(self, hass: HomeAssistant, glowmarkt_resource, daily_interval):
         """Initialize daily data coordinator."""
         self.resource = glowmarkt_resource
+        self._last_catchup: datetime | None = None
         super().__init__(
             hass,
             _LOGGER,
@@ -82,13 +88,26 @@ class DataCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(minutes=daily_interval),
         )
 
+    def _catchup_due(self) -> bool:
+        """Return whether a DCC catch-up may be requested now, and record it."""
+        now = dt_util.utcnow()
+        if (
+            self._last_catchup is not None
+            and now - self._last_catchup < CATCHUP_MIN_INTERVAL
+        ):
+            return False
+        self._last_catchup = now
+        return True
+
     async def _async_update_data(self):
         """Fetch data from daily usage API endpoint."""
         _LOGGER.debug(
             "DataCoordinator updating for resource %s", self.resource.classifier
         )
         try:
-            value = await daily_data(self.hass, self.resource)
+            value = await daily_data(
+                self.hass, self.resource, catchup=self._catchup_due()
+            )
             # If value is None, do not raise an exception,
             # which allows the coordinator to keep its previous state.
             if value is None:
@@ -220,25 +239,34 @@ def device_name(resource, virtual_entity) -> str:
     return name
 
 
-async def daily_data(hass: HomeAssistant, resource) -> DailyTotal | None:
-    """Get the total for today (local time) so far from the API."""
+async def daily_data(
+    hass: HomeAssistant, resource, catchup: bool = True
+) -> DailyTotal | None:
+    """Get the total for today (local time) so far from the API.
+
+    ``catchup`` asks Glowmarkt to pull any missing readings from the DCC
+    first. Callers throttle it to CATCHUP_MIN_INTERVAL.
+    """
     _LOGGER.debug("Fetching today's data")
     now = dt_util.now()
 
-    try:
-        await hass.async_add_executor_job(resource.catchup)
-        _LOGGER.debug(
-            "Successful GET to https://api.glowmarkt.com/api/v0-1/resource/%s/catchup",
-            resource.id,
-        )
-    except HTTPError as ex:
-        _LOGGER.error("HTTP Error: %s, Status Code: %s", ex, ex.response.status_code)
-    except Timeout as ex:
-        _LOGGER.error("Timeout: %s", ex)
-    except ConnectionError as ex:
-        _LOGGER.error("Cannot connect: %s", ex)
-    except Exception as ex:  # pylint: disable=broad-except
-        _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
+    if catchup:
+        try:
+            await hass.async_add_executor_job(resource.catchup)
+            _LOGGER.debug(
+                "Successful GET to https://api.glowmarkt.com/api/v0-1/resource/%s/catchup",
+                resource.id,
+            )
+        except HTTPError as ex:
+            _LOGGER.error(
+                "HTTP Error: %s, Status Code: %s", ex, ex.response.status_code
+            )
+        except Timeout as ex:
+            _LOGGER.error("Timeout: %s", ex)
+        except ConnectionError as ex:
+            _LOGGER.error("Cannot connect: %s", ex)
+        except Exception as ex:  # pylint: disable=broad-except
+            _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
     # pyglowmarkt converts aware datetimes to UTC and always queries with offset=0.
     # Local midnight is used directly: deriving it from the UTC date gave
     # yesterday's midnight between 00:00 and 01:00 during BST.
