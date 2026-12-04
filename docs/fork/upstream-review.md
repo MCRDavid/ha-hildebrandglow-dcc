@@ -11,7 +11,8 @@ Reviewed 4 December 2026. Upstream `main` is at `a195538` (9 October 2025), and 
 
 ## Release state upstream
 
-- `manifest.json` says `1.4.1`. Tags `v1.6.0-beta`, `-beta2` and `-beta3` all point at the same `main` commit, so they add nothing over 1.4.1.
+- `manifest.json` says `1.4.1`. Upstream has never used 1.5.0.
+- Upstream's 1.6.0 betas: `v1.6.0-beta` (7fc699c) and `v1.6.0-beta2` (009a67d) are commits on the `Export-and-lifetime-sensors-testing` branch. `v1.6.0-beta3` is the only GitHub prerelease (15 May 2026), but its tag points at `main` (a195538), so it installs 1.4.1 code. The branch's final commit (d0d3134) has no tag. All of the branch's features are in the fork via PR #6. Its stray copies of integration files at the repository root were not ported, as HA never loads them.
 - Branch `Export-and-lifetime-sensors-testing` (last commit 15 May 2026) holds 4 unmerged commits: electricity export sensors and lifetime sensors. It has no open PR.
 
 ## Open pull requests

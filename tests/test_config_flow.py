@@ -227,3 +227,17 @@ async def test_older_entries_get_unique_id(hass: HomeAssistant) -> None:
 
     assert first.unique_id == "user@example.com"
     assert second.unique_id is None
+
+
+async def test_setup_retries_when_meters_cannot_be_read(
+    recorder_mock, hass: HomeAssistant, enable_custom_integrations
+) -> None:
+    """A failure reading the meters retries the entry instead of loading it empty."""
+    entry = MockConfigEntry(domain=DOMAIN, version=6, data=USER_INPUT)
+    entry.add_to_hass(hass)
+    client = MagicMock()
+    client.get_virtual_entities.side_effect = RuntimeError("Request failed")
+    with patch("custom_components.hildebrandglow_dcc.GlowClient", return_value=client):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY

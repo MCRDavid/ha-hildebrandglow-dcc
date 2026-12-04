@@ -930,55 +930,8 @@ async def async_setup_entry(
         backfill_days=options.get(CONF_BACKFILL_DAYS, DEFAULT_BACKFILL_DAYS),
     )
 
-    virtual_entities: dict = {}
-    try:
-        _LOGGER.debug("Fetching virtual entities from API...")
-        virtual_entities = await hass.async_add_executor_job(
-            glowmarkt.get_virtual_entities
-        )
-        _LOGGER.debug("Successful GET to %svirtualentity", glowmarkt.url)
-    except HTTPError as ex:
-        _LOGGER.error(
-            "HTTP Error fetching virtual entities: Status Code %s - %s",
-            ex.response.status_code,
-            ex,
-        )
-        return False
-    except (Timeout, ConnectionError) as ex:
-        _LOGGER.error("Failed to get virtual entities: %s", ex)
-        return False
-    except Exception as ex:
-        _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
-        return False
-
-    for virtual_entity in virtual_entities:
+    for virtual_entity, resources in entry.runtime_data.meters:
         _LOGGER.debug("Found virtual entity: %s", virtual_entity.name)
-        resources: dict = {}
-        try:
-            _LOGGER.debug(
-                "Fetching resources for virtual entity %s...", virtual_entity.name
-            )
-            resources = await hass.async_add_executor_job(virtual_entity.get_resources)
-            _LOGGER.debug(
-                "Successful GET to %svirtualentity/%s/resources",
-                glowmarkt.url,
-                virtual_entity.id,
-            )
-        except HTTPError as ex:
-            _LOGGER.error(
-                "HTTP Error fetching resources for %s: Status Code %s - %s",
-                virtual_entity.name,
-                ex.response.status_code,
-                ex,
-            )
-            continue
-        except (Timeout, ConnectionError) as ex:
-            _LOGGER.error("Failed to get resources: %s", ex)
-            continue
-        except Exception as ex:
-            _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
-            continue
-
         for resource in resources:
             _LOGGER.debug(
                 "Processing resource with classifier: %s", resource.classifier
