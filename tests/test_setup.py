@@ -251,7 +251,7 @@ async def test_cost_without_tariff_is_usage_only(
     )
     entry.add_to_hass(hass)
     with (
-        patch("custom_components.hildebrandglow_dcc.BrightClient", return_value=client),
+        patch("custom_components.hildebrandglow_dcc.GlowClient", return_value=client),
         patch.object(sensor, "_delayed_first_refresh", immediate_refresh),
         patch.object(hourly_statistics, "async_fetch_hourly", no_fetch),
     ):
