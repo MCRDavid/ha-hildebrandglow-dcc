@@ -100,7 +100,7 @@ async def setup(recorder_mock, hass: HomeAssistant, enable_custom_integrations):
     )
     entry.add_to_hass(hass)
     with (
-        patch("custom_components.hildebrandglow_dcc.BrightClient", return_value=client),
+        patch("custom_components.hildebrandglow_dcc.GlowClient", return_value=client),
         patch.object(sensor, "_delayed_first_refresh", immediate_refresh),
         patch.object(hourly_statistics, "async_fetch_hourly", fake_fetch),
     ):
@@ -142,7 +142,10 @@ async def test_daily_sensors_sum_half_hours_from_local_midnight(setup):
     )
     assert hass.states.get(usage_id).state == "1.0"
     cost = hass.states.get(cost_id)
-    assert cost.state == "0.01"  # 1.0p -> £0.01
+    # 1.0p usage plus one 44.71p standing charge
+    assert cost.state == "0.46"
+    assert cost.attributes["cost_without_standing_charge"] == 0.01
+    assert cost.attributes["standing_charge"] == 0.4471
     midnight = dt_util.start_of_local_day()
     assert cost.attributes["last_reset"] == midnight.isoformat()
     assert cost.attributes["state_class"] == "total"
@@ -217,3 +220,63 @@ async def test_unload(setup):
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_cost_without_tariff_is_usage_only(
+    recorder_mock, hass: HomeAssistant, enable_custom_integrations
+):
+    """With no tariff for the meter, Cost (today) is the usage cost alone."""
+    await hass.config.async_set_time_zone("Europe/London")
+
+    class NoTariff(FakeResource):
+        def get_tariff(self):
+            raise UnboundLocalError  # what pyglowmarkt raises with no tariff
+
+    resources = [NoTariff(c, rid) for c, rid in CLASSIFIERS.items()]
+    virtual_entity = SimpleNamespace(
+        id="ve-1", name=None, get_resources=lambda: resources
+    )
+    client = SimpleNamespace(
+        url="https://api.glowmarkt.com/api/v0-1/",
+        get_virtual_entities=lambda: [virtual_entity],
+    )
+
+    async def immediate_refresh(coordinator, delay=5):
+        await coordinator.async_refresh()
+
+    async def no_fetch(hass, client, resource_id, start, end):
+        return [], "kWh"
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=6,
+        data={"username": "user@example.com", "password": "not-a-real-password"},
+    )
+    entry.add_to_hass(hass)
+    with (
+        patch("custom_components.hildebrandglow_dcc.GlowClient", return_value=client),
+        patch.object(sensor, "_delayed_first_refresh", immediate_refresh),
+        patch.object(hourly_statistics, "async_fetch_hourly", no_fetch),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
+        await hass.async_block_till_done(wait_background_tasks=True)
+    cost_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{CLASSIFIERS['electricity.consumption.cost']}_cost_today"
+    )
+    cost = hass.states.get(cost_id)
+    assert cost.state == "0.01"
+    assert cost.attributes["standing_charge"] is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_options_reject_short_intervals(setup):
+    """Intervals under 5 minutes are refused with a translated error."""
+    hass, entry, _ = setup
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"daily_interval": 2, "tariff_interval": 60}
+    )
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "interval_too_short"}

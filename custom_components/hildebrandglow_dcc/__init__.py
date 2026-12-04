@@ -4,19 +4,19 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
-
-from glowmarkt import BrightClient
-import requests
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 
-from .config_flow import ConfigFlow
+from .api import CannotConnect, GlowClient, InvalidAuth
+from .config_flow import ConfigFlow, account_id
 from .const import DEFAULT_OPTIONS, DOMAIN
+from .data import GlowConfigEntry, GlowRuntimeData
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,61 +27,49 @@ PLATFORMS: list[Platform] = [Platform.SENSOR]
 TOKEN_REFRESH_INTERVAL = timedelta(days=1)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool:
     """Set up Hildebrand Glow (DCC) from a config entry."""
     _LOGGER.debug("Starting async_setup_entry for %s", DOMAIN)
-    hass.data.setdefault(DOMAIN, {})
+    _async_set_missing_unique_id(hass, entry)
     # Authenticate with the API
     try:
         _LOGGER.debug("Authenticating with Glowmarkt API...")
         glowmarkt = await hass.async_add_executor_job(
-            BrightClient, entry.data["username"], entry.data["password"]
+            GlowClient, entry.data["username"], entry.data["password"]
         )
-    except requests.exceptions.HTTPError as ex:
-        _LOGGER.error(
-            "HTTP error during API authentication: Status Code %s - %s",
-            ex.response.status_code,
-            ex,
-        )
-        raise ConfigEntryNotReady(f"HTTP Error: {ex.response.status_code}") from ex
-    except requests.Timeout as ex:
-        _LOGGER.error("Timeout during API authentication: %s", ex)
-        raise ConfigEntryNotReady(f"Timeout: {ex}") from ex
-    except requests.exceptions.ConnectionError as ex:
-        _LOGGER.error("Connection error during API authentication: %s", ex)
-        raise ConfigEntryNotReady(f"Cannot connect: {ex}") from ex
+    except InvalidAuth as ex:
+        # Retrying cannot fix rejected details, so stop until the user acts.
+        raise ConfigEntryError(
+            "Glowmarkt rejected the email address or password"
+        ) from ex
+    except CannotConnect as ex:
+        raise ConfigEntryNotReady(f"Cannot connect to Glowmarkt: {ex}") from ex
     except Exception as ex:  # pylint: disable=broad-except
         _LOGGER.exception("Unexpected exception during API authentication: %s", ex)
         raise ConfigEntryNotReady(f"Unexpected exception: {ex}") from ex
     else:
         _LOGGER.debug("Successful authentication. API object created.")
 
-    # Set API object and config options, using options flow values if they exist
-    hass.data[DOMAIN][entry.entry_id] = {"client": glowmarkt}
+    # Keep the client and options on the entry, using options flow values if
+    # they exist. HA drops runtime_data when the entry unloads.
+    options: dict[str, int] = {}
     for key, default in DEFAULT_OPTIONS.items():
         value = entry.options.get(key)
         if value is None:
             value = entry.data.get(key, default)
-        hass.data[DOMAIN][entry.entry_id][key] = int(value)
-    _LOGGER.debug(
-        "API object and config stored in hass.data. Forwarding setup to platforms..."
+        options[key] = int(value)
+    entry.runtime_data = GlowRuntimeData(
+        client=glowmarkt,
+        options=options,
+        meters=await _async_get_meters(hass, glowmarkt),
     )
+    _LOGGER.debug("Client and options stored. Forwarding setup to platforms...")
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     async def _async_refresh_token(_now: datetime) -> None:
-        """Sign in again so the token never reaches its 7 day expiry."""
-        try:
-            glowmarkt.token = await hass.async_add_executor_job(glowmarkt.authenticate)
-        except Exception as ex:  # pylint: disable=broad-except
-            _LOGGER.warning(
-                "Could not renew the Glowmarkt token, will try again in %s: %s",
-                TOKEN_REFRESH_INTERVAL,
-                ex,
-            )
-        else:
-            _LOGGER.debug("Renewed Glowmarkt token")
+        await async_refresh_token(hass, glowmarkt)
 
     entry.async_on_unload(
         async_track_time_interval(hass, _async_refresh_token, TOKEN_REFRESH_INTERVAL)
@@ -89,6 +77,66 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     _LOGGER.debug("Finished async_setup_entry successfully.")
     return True
+
+
+async def async_refresh_token(hass: HomeAssistant, glowmarkt) -> None:
+    """Sign in again so the token never reaches its 7 day expiry."""
+    try:
+        glowmarkt.token = await hass.async_add_executor_job(glowmarkt.authenticate)
+    except Exception as ex:  # pylint: disable=broad-except
+        _LOGGER.warning(
+            "Could not renew the Glowmarkt token, will try again in %s: %s",
+            TOKEN_REFRESH_INTERVAL,
+            ex,
+        )
+    else:
+        _LOGGER.debug("Renewed Glowmarkt token")
+
+
+async def _async_get_meters(
+    hass: HomeAssistant, glowmarkt: GlowClient
+) -> list[tuple[Any, list[Any]]]:
+    """Read the account's virtual entities and their resources.
+
+    Done before the platforms are set up so that a Glowmarkt outage retries
+    the whole entry. The sensor platform used to return False, which HA
+    ignores, leaving a loaded entry with no sensors until a restart.
+    """
+    try:
+        virtual_entities = await hass.async_add_executor_job(
+            glowmarkt.get_virtual_entities
+        )
+        meters = []
+        for virtual_entity in virtual_entities:
+            resources = await hass.async_add_executor_job(virtual_entity.get_resources)
+            meters.append((virtual_entity, resources))
+    except Exception as ex:  # pylint: disable=broad-except
+        # pyglowmarkt raises a bare RuntimeError for any failed request.
+        raise ConfigEntryNotReady(
+            f"Could not read the meters from Glowmarkt: {ex}"
+        ) from ex
+    _LOGGER.debug("Found %s virtual entities", len(meters))
+    return meters
+
+
+@callback
+def _async_set_missing_unique_id(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Give entries made before unique IDs existed their account as unique ID.
+
+    Skipped, with a warning, if another entry already holds it (the account
+    was added twice before this check existed), so that both keep working.
+    """
+    if entry.unique_id is not None or "username" not in entry.data:
+        return
+    unique_id = account_id(entry.data["username"])
+    for other in hass.config_entries.async_entries(DOMAIN):
+        if other.entry_id != entry.entry_id and other.unique_id == unique_id:
+            _LOGGER.warning(
+                "This Bright account is set up more than once. Remove the "
+                "duplicate to avoid doubled API use and statistics"
+            )
+            return
+    hass.config_entries.async_update_entry(entry, unique_id=unique_id)
 
 
 def _current_unique_id(entity: er.RegistryEntry) -> str | None:
@@ -139,11 +187,10 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool:
     """Unload a config entry."""
     _LOGGER.debug("Starting async_unload_entry for %s", DOMAIN)
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        hass.data[DOMAIN].pop(entry.entry_id)
         _LOGGER.debug("Unload successful.")
     return unload_ok
 

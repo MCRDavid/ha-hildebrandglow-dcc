@@ -5,14 +5,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from glowmarkt import BrightClient
-import requests
 import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
 
+from .api import CannotConnect, GlowClient, InvalidAuth
 from .const import (
     CONF_BACKFILL_DAYS,
     CONF_DAILY_INTERVAL,
@@ -58,20 +57,18 @@ OPTIONS_SCHEMA = vol.Schema(
 )
 
 
+def account_id(username: str) -> str:
+    """Return the config entry unique ID for a Bright account email address."""
+    return username.strip().lower()
+
+
 async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
-    """Validate the user input allows us to connect.
+    """Check that the credentials sign in to Glowmarkt.
 
-    Data has the keys from STEP_USER_DATA_SCHEMA with values provided by the user.
+    Raises InvalidAuth or CannotConnect. Data has the keys from
+    STEP_USER_DATA_SCHEMA with values provided by the user.
     """
-    try:
-        glowmarkt = await hass.async_add_executor_job(
-            BrightClient, data["username"], data["password"]
-        )
-    except (requests.Timeout, requests.exceptions.ConnectionError, ValueError) as ex:
-        _LOGGER.error("Authentication failed: %s", ex)
-        raise ValueError("Authentication failed") from ex
-
-    _LOGGER.debug("Successful Post to %sauth", glowmarkt.url)
+    await hass.async_add_executor_job(GlowClient, data["username"], data["password"])
 
     # Return title of the entry to be added
     return {"title": "Hildebrand Glow (DCC)"}
@@ -93,19 +90,21 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         errors = {}
 
+        # One entry per Bright account: a second entry would double the API
+        # load and import every statistic twice.
+        await self.async_set_unique_id(account_id(user_input["username"]))
+        self._abort_if_unique_id_configured()
+
         try:
             info = await validate_input(self.hass, user_input)
-        except requests.Timeout as ex:
-            _LOGGER.debug("Timeout: %s", ex)
-            errors["base"] = "timeout_connect"
-        except requests.exceptions.ConnectionError as ex:
+        except CannotConnect as ex:
             _LOGGER.debug("Cannot connect: %s", ex)
             errors["base"] = "cannot_connect"
-        except ValueError:
-            _LOGGER.debug("Authentication Failed")
+        except InvalidAuth as ex:
+            _LOGGER.debug("Authentication failed: %s", ex)
             errors["base"] = "invalid_auth"
-        except Exception as ex:
-            _LOGGER.exception("Unexpected exception: %s", ex)
+        except Exception:  # pylint: disable=broad-except
+            _LOGGER.exception("Unexpected exception")
             errors["base"] = "unknown"
         else:
             return self.async_create_entry(

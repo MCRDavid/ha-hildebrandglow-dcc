@@ -1,12 +1,11 @@
 {
   "config": {
     "abort": {
-      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
+      "already_configured": "[%key:common::config_flow::abort::already_configured_account%]"
     },
     "error": {
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
-      "timeout_connect": "[%key:common::config_flow::error::timeout_connect%]",
       "unknown": "[%key:common::config_flow::error::unknown%]"
     },
     "step": {
@@ -15,7 +14,12 @@
           "password": "[%key:common::config_flow::data::password%]",
           "username": "[%key:common::config_flow::data::email%]"
         },
-        "title": "Hildebrand Glow (DCC) API access"
+        "title": "Hildebrand Glow (DCC) API access",
+        "description": "Sign in with the email address and password you use for the Bright app.",
+        "data_description": {
+          "username": "The email address of your Bright app account.",
+          "password": "The password of your Bright app account."
+        }
       }
     }
   },

@@ -254,7 +254,7 @@ async def _setup(hass: HomeAssistant, freezer: FrozenDateTimeFactory, client):
     )
     entry.add_to_hass(hass)
     with (
-        patch("custom_components.hildebrandglow_dcc.BrightClient", return_value=client),
+        patch("custom_components.hildebrandglow_dcc.GlowClient", return_value=client),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         # The first refresh is delayed by a few seconds after setup.

@@ -53,7 +53,7 @@ async def test_handyhat_entry_loads_instead_of_failing_migration(
     """A version 1 entry reaches setup; it used to stop at 'Migration handler not found'."""
     entry = _handyhat_entry(hass)
     with patch(
-        "custom_components.hildebrandglow_dcc.BrightClient",
+        "custom_components.hildebrandglow_dcc.GlowClient",
         side_effect=requests.exceptions.ConnectionError("offline"),
     ):
         await hass.config_entries.async_setup(entry.entry_id)
