@@ -55,6 +55,10 @@ from .hourly_statistics import STATISTICS_CLASSIFIERS, HourlyStatisticsImporter
 
 _LOGGER = logging.getLogger(__name__)
 
+# Sensors only read coordinator data, which the coordinators already fetch one
+# request at a time, so entity updates need no limit.
+PARALLEL_UPDATES = 0
+
 # Delay before the first hourly statistics import, so it doesn't run at the same
 # time as the first daily and tariff refreshes.
 STATISTICS_FIRST_RUN_DELAY = 60
