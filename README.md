@@ -60,6 +60,18 @@ Then, add the integration:
 
 Once added, the integration will attempt to setup by taking your BRIGHT credentials, populating the device(s) and creating the sensors based upon what is configured in your account by Glow.
 
+Each Bright account can be added once. Adding the same email address again is refused, as a second copy would double the requests to Glowmarkt and the imported statistics.
+
+### Changing your Bright password
+
+If you change your Bright password, or Glowmarkt stops accepting the saved one, Home Assistant shows a **Reconfigure** prompt for Hildebrand Glow (DCC) under Settings > Devices & services. Enter the new password there; the integration reloads and carries on with the same sensors and history. There is no need to delete and re-add it.
+
+## Removing the integration
+
+1. Go to Settings > Devices & services, open **Hildebrand Glow (DCC)**, choose the three dots menu on the account entry and **Delete**. This removes its devices and sensors.
+2. If you installed it through HACS, open HACS, find *Hildebrand Glow (DCC)*, choose **Remove**, then restart Home Assistant. For a manual install, delete `custom_components/hildebrandglow_dcc` and restart.
+3. The imported hourly statistics (`hildebrandglow_dcc:...`) stay in the recorder, so past Energy dashboard data is kept after removal. Take them out of the Energy dashboard settings if you no longer want them shown.
+
 ## Upgrading
 
 Let HACS download the new version and restart Home Assistant. Settings and sensors are carried over, so there is normally no need to delete and re-add the integration. Only do that if the integration reports errors after the restart: delete the 'Hildebrand Glow (DCC)' hub from Settings > Devices & services, restart, then add the integration again.
@@ -193,7 +205,7 @@ This will install `black`, `homeassistant`, `isort`, `pyglowmarkt`, `pylint` and
 pytest
 ```
 
-The tests cover building hourly statistics (late data, gaps, clock changes, pence to pounds), the importer against a real recorder (backfill, restarts, failed polls), Glowmarkt retries and back-off, catch-up throttling and token renewal, export and lifetime sensors, HandyHat migration, and setting up the integration with a fake client.
+The tests cover building hourly statistics (late data, gaps, clock changes, pence to pounds), the importer against a real recorder (backfill, restarts, failed polls), Glowmarkt retries and back-off, catch-up throttling and token renewal, export and lifetime sensors, HandyHat migration, the config, options and reauth flows (including sign-in errors and duplicate accounts), and setting up the integration with a fake client. They run on every pull request.
 
 ### Code Style
 
