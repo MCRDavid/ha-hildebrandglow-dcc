@@ -15,6 +15,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from .api import CannotConnect, GlowClient, InvalidAuth
 from .config_flow import ConfigFlow, account_id
 from .const import DEFAULT_OPTIONS, DOMAIN
+from .data import GlowConfigEntry, GlowRuntimeData
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,10 +26,9 @@ PLATFORMS: list[Platform] = [Platform.SENSOR]
 TOKEN_REFRESH_INTERVAL = timedelta(days=1)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool:
     """Set up Hildebrand Glow (DCC) from a config entry."""
     _LOGGER.debug("Starting async_setup_entry for %s", DOMAIN)
-    hass.data.setdefault(DOMAIN, {})
     _async_set_missing_unique_id(hass, entry)
     # Authenticate with the API
     try:
@@ -49,16 +49,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     else:
         _LOGGER.debug("Successful authentication. API object created.")
 
-    # Set API object and config options, using options flow values if they exist
-    hass.data[DOMAIN][entry.entry_id] = {"client": glowmarkt}
+    # Keep the client and options on the entry, using options flow values if
+    # they exist. HA drops runtime_data when the entry unloads.
+    options: dict[str, int] = {}
     for key, default in DEFAULT_OPTIONS.items():
         value = entry.options.get(key)
         if value is None:
             value = entry.data.get(key, default)
-        hass.data[DOMAIN][entry.entry_id][key] = int(value)
-    _LOGGER.debug(
-        "API object and config stored in hass.data. Forwarding setup to platforms..."
-    )
+        options[key] = int(value)
+    entry.runtime_data = GlowRuntimeData(client=glowmarkt, options=options)
+    _LOGGER.debug("Client and options stored. Forwarding setup to platforms...")
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
@@ -156,11 +156,10 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool:
     """Unload a config entry."""
     _LOGGER.debug("Starting async_unload_entry for %s", DOMAIN)
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        hass.data[DOMAIN].pop(entry.entry_id)
         _LOGGER.debug("Unload successful.")
     return unload_ok
 
