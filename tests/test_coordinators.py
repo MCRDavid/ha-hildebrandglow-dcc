@@ -125,11 +125,21 @@ async def test_missing_tariff_warns_once(
 
 
 @pytest.mark.parametrize("error", ERRORS)
-async def test_lifetime_coordinator_errors(hass: HomeAssistant, error) -> None:
-    """A failed lifetime read marks the lifetime sensor's data as failed."""
-    coordinator = sensor.LifetimeCoordinator(hass, Resource(readings=error), 15)
-    with pytest.raises(UpdateFailed):
-        await coordinator._async_update_data()  # pylint: disable=protected-access
+async def test_lifetime_keeps_total_on_failed_read(hass: HomeAssistant, error) -> None:
+    """The lifetime sensor shares the daily coordinator, so a failed read keeps
+    its last total, like the "(today)" sensors, rather than going unavailable."""
+    resource = Resource(readings=error)
+    coordinator = sensor.DataCoordinator(hass, resource, 15, track_days=True)
+    # pylint: disable-next=protected-access
+    assert await coordinator._async_update_data() is None
+    lifetime = sensor.LifetimeEnergy(
+        coordinator, resource, SimpleNamespace(id="ve-1", name=None)
+    )
+    lifetime._attr_native_value = 12.5  # pylint: disable=protected-access
+    coordinator.data = None
+    with patch.object(lifetime, "async_write_ha_state"):
+        lifetime._handle_coordinator_update()  # pylint: disable=protected-access
+    assert lifetime.native_value == 12.5
 
 
 def test_unknown_classifier() -> None:
