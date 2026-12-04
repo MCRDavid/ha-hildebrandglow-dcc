@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import logging
 from typing import Any
@@ -83,22 +83,53 @@ _NO_TARIFF_WARNED: set[str] = set()
 
 @dataclass
 class DailyTotal:
-    """Today's usage or cost so far, and the local midnight it is counted from."""
+    """Today's usage or cost so far, and the local midnight it is counted from.
+
+    ``days`` holds per local day totals when the coordinator also feeds a
+    lifetime sensor (see ``DataCoordinator.track_days``), and is empty otherwise.
+    """
 
     value: float
     start: datetime
+    days: dict[date, float] = field(default_factory=dict)
+
+
+# Resources with a lifetime (cumulative rolling) sensor. Their daily
+# coordinator also reads per-day totals for it.
+LIFETIME_CLASSIFIERS = (
+    ELEC_CONSUMPTION_CLASSIFIER,
+    GAS_CONSUMPTION_CLASSIFIER,
+    ELEC_EXPORT_CLASSIFIER,
+)
 
 
 # --- COORDINATOR CLASSES ---
 
 
 class DataCoordinator(DataUpdateCoordinator):
-    """Data update coordinator for daily usage and cost sensors."""
+    """Data update coordinator for one resource's half-hourly readings.
 
-    def __init__(self, hass: HomeAssistant, glowmarkt_resource, daily_interval):
+    Feeds the "(today)" sensors and, for resources that have one, the lifetime
+    sensor, so each refresh makes a single readings request per resource.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        glowmarkt_resource,
+        daily_interval,
+        track_days: bool = False,
+    ):
         """Initialize daily data coordinator."""
         self.resource = glowmarkt_resource
         self._last_catchup: datetime | None = None
+        # True when a lifetime sensor uses this coordinator: each refresh then
+        # reads from `since` (at least yesterday) instead of local midnight and
+        # also returns per-day totals.
+        self.track_days = track_days
+        # The first day the lifetime sensor still needs. Set by the sensor once
+        # it has restored its state; None means "from yesterday".
+        self.since: date | None = None
         super().__init__(
             hass,
             _LOGGER,
@@ -117,6 +148,22 @@ class DataCoordinator(DataUpdateCoordinator):
         self._last_catchup = now
         return True
 
+    def _first_day(self) -> date:
+        """Return the first local day to read for the lifetime sensor.
+
+        Yesterday is always read, so readings which reach the DCC late are
+        still counted once they arrive. After downtime it reaches back to
+        `since`, but never more than LIFETIME_MAX_CATCHUP_DAYS.
+        """
+        today = dt_util.now().date()
+        start = today - timedelta(days=1)
+        if self.since is not None:
+            start = max(
+                min(self.since, start),
+                today - timedelta(days=LIFETIME_MAX_CATCHUP_DAYS),
+            )
+        return start
+
     async def _async_update_data(self):
         """Fetch data from daily usage API endpoint."""
         _LOGGER.debug(
@@ -124,7 +171,10 @@ class DataCoordinator(DataUpdateCoordinator):
         )
         try:
             value = await daily_data(
-                self.hass, self.resource, catchup=self._catchup_due()
+                self.hass,
+                self.resource,
+                catchup=self._catchup_due(),
+                since=self._first_day() if self.track_days else None,
             )
             # If value is None, do not raise an exception,
             # which allows the coordinator to keep its previous state.
@@ -186,54 +236,6 @@ class TariffCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Failed to fetch tariff data: {ex}") from ex
 
 
-class LifetimeCoordinator(DataUpdateCoordinator):
-    """Data update coordinator for the lifetime (cumulative) sensors.
-
-    Returns a dict of local date -> kWh total for every day from `since` up to
-    today. Yesterday is always included so that readings which reach the DCC
-    late are still counted once they arrive.
-    """
-
-    def __init__(self, hass: HomeAssistant, resource, daily_interval) -> None:
-        """Initialize lifetime coordinator."""
-        super().__init__(
-            hass,
-            _LOGGER,
-            name=f"Lifetime Data {resource.classifier}",
-            update_interval=timedelta(minutes=daily_interval),
-        )
-        self.resource = resource
-        # The first day still to be fetched. Set by the lifetime sensor once
-        # it has restored its state; None means "from yesterday".
-        self.since: date | None = None
-
-    async def _async_update_data(self) -> dict[date, float]:
-        """Fetch per-day totals from the readings API endpoint."""
-        _LOGGER.debug(
-            "LifetimeCoordinator updating for resource %s", self.resource.classifier
-        )
-        today = dt_util.now().date()
-        start = today - timedelta(days=1)
-        if self.since is not None:
-            start = max(
-                min(self.since, start),
-                today - timedelta(days=LIFETIME_MAX_CATCHUP_DAYS),
-            )
-        try:
-            return await lifetime_data(self.hass, self.resource, start)
-        except HTTPError as ex:
-            raise UpdateFailed(
-                f"HTTP Error fetching lifetime data: {ex}, Status Code: {ex.response.status_code}"
-            ) from ex
-        except Timeout as ex:
-            raise UpdateFailed(f"Timeout fetching lifetime data: {ex}") from ex
-        except ConnectionError as ex:
-            raise UpdateFailed(f"Connection error fetching lifetime data: {ex}") from ex
-        except Exception as ex:
-            _LOGGER.exception("Unexpected exception fetching lifetime data: %s", ex)
-            raise UpdateFailed(f"Unknown error fetching lifetime data: {ex}") from ex
-
-
 # --- HELPER FUNCTIONS ---
 
 
@@ -258,12 +260,15 @@ def device_name(resource, virtual_entity) -> str:
 
 
 async def daily_data(
-    hass: HomeAssistant, resource, catchup: bool = True
+    hass: HomeAssistant, resource, catchup: bool = True, since: date | None = None
 ) -> DailyTotal | None:
     """Get the total for today (local time) so far from the API.
 
     ``catchup`` asks Glowmarkt to pull any missing readings from the DCC
     first. Callers throttle it to CATCHUP_MIN_INTERVAL.
+
+    With ``since`` the same request reads from that local day instead of
+    today, and the result also carries per-day totals for the lifetime sensor.
     """
     _LOGGER.debug("Fetching today's data")
     now = dt_util.now()
@@ -288,7 +293,8 @@ async def daily_data(
     # pyglowmarkt converts aware datetimes to UTC and always queries with offset=0.
     # Local midnight is used directly: deriving it from the UTC date gave
     # yesterday's midnight between 00:00 and 01:00 during BST.
-    t_from = dt_util.start_of_local_day(now)
+    today_start = dt_util.start_of_local_day(now)
+    t_from = today_start if since is None else dt_util.start_of_local_day(since)
     t_to = now.replace(second=0, microsecond=0)
 
     try:
@@ -303,9 +309,16 @@ async def daily_data(
         # buckets include the daily standing charge once for every UTC day the
         # range touches, so during BST "today" included two standing charges.
         # Approach from PR #85 by jameshoweee.
-        readings = await hass.async_add_executor_job(
-            resource.get_readings, t_from, t_to, "PT30M", "sum"
-        )
+        if since is None:
+            readings = await hass.async_add_executor_job(
+                resource.get_readings, t_from, t_to, "PT30M", "sum"
+            )
+        else:
+            # nulls=True leaves out half hours with no data yet, rather than
+            # reporting them as zero.
+            readings = await hass.async_add_executor_job(
+                resource.get_readings, t_from, t_to, "PT30M", "sum", True
+            )
         _LOGGER.debug("Successfully got daily usage for resource id %s", resource.id)
         _LOGGER.debug(
             "Readings for %s has %s entries", resource.classifier, len(readings)
@@ -313,6 +326,12 @@ async def daily_data(
         if not readings:
             _LOGGER.debug("nothing returned")
             return None
+        if since is not None:
+            days = _per_day_totals(readings, since, t_to.date())
+            _LOGGER.debug("Per-day totals for %s: %s", resource.classifier, days)
+            return DailyTotal(
+                value=days.get(today_start.date(), 0.0), start=today_start, days=days
+            )
         # Energy half-hours are floored at zero one by one (see usage_reading);
         # cost is summed as reported, since it can genuinely be negative.
         clamp = usage_reading if not resource.classifier.endswith(".cost") else float
@@ -343,32 +362,24 @@ async def daily_data(
         return None
 
 
-async def lifetime_data(hass: HomeAssistant, resource, start: date) -> dict:
-    """Get per-day totals (local days) from `start` to now from the API.
+def _per_day_totals(readings, first: date, last: date) -> dict[date, float]:
+    """Sum half-hourly readings into local days, from `first` to `last`.
 
-    Uses half-hourly readings so that each reading can be put in the right
-    local day, whatever the time zone or daylight saving offset.
+    Each reading is put in its own local day, whatever the time zone or
+    daylight saving offset. Days with no readings yet count as zero.
     """
-    t_from = dt_util.start_of_local_day(start)
-    t_to = dt_util.now().replace(second=0, microsecond=0)
-    _LOGGER.debug(
-        "Get lifetime readings from %s to %s for %s", t_from, t_to, resource.classifier
-    )
-    readings = await hass.async_add_executor_job(
-        resource.get_readings, t_from, t_to, "PT30M", "sum", True
-    )
     totals: dict[date, float] = {}
-    day = start
-    while day <= t_to.date():
+    day = first
+    while day <= last:
         totals[day] = 0.0
         day += timedelta(days=1)
-    for when, value in readings or []:
-        if value.value is None:
+    for when, value in readings:
+        if value is None or value.value is None:
             continue
         day = dt_util.as_local(when).date()
         if day in totals:
+            # Only energy resources have lifetime sensors, so always floored.
             totals[day] += usage_reading(value.value)
-    _LOGGER.debug("Lifetime totals for %s: %s", resource.classifier, totals)
     return totals
 
 
@@ -687,10 +698,10 @@ class LifetimeEnergy(GlowDCCSensor, RestoreSensor):
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
     _attr_suggested_display_precision = 2
 
-    def __init__(
-        self, coordinator: LifetimeCoordinator, resource, virtual_entity
-    ) -> None:
+    def __init__(self, coordinator: DataCoordinator, resource, virtual_entity) -> None:
         """Initialize the sensor."""
+        # Shares the resource's daily coordinator, created with track_days so
+        # it reads per-day totals too: one readings request per refresh.
         super().__init__(coordinator, resource, virtual_entity)
         self.meter = None
         if resource.classifier == ELEC_EXPORT_CLASSIFIER:
@@ -757,6 +768,14 @@ class LifetimeEnergy(GlowDCCSensor, RestoreSensor):
         if self._folded_through is not None:
             candidates.append(self._folded_through + timedelta(days=1))
         self.coordinator.since = min(candidates) if candidates else None
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Take the per-day totals from the shared daily coordinator."""
+        data = self.coordinator.data
+        if data is not None and data.days:
+            self._update_native_value(data.days)
+        self.async_write_ha_state()
 
     @callback
     def _update_native_value(self, data: dict[date, float]) -> None:
@@ -927,7 +946,6 @@ async def async_setup_entry(
     meters: dict = {}
     daily_coordinators: dict[str, DataCoordinator] = {}
     tariff_coordinators: dict[str, TariffCoordinator] = {}
-    lifetime_coordinators: dict[str, LifetimeCoordinator] = {}
 
     glowmarkt = entry.runtime_data.client
     options = entry.runtime_data.options
@@ -960,7 +978,10 @@ async def async_setup_entry(
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
                 if coordinator_key not in daily_coordinators:
                     daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
+                        hass,
+                        resource,
+                        daily_interval,
+                        track_days=resource.classifier in LIFETIME_CLASSIFIERS,
                     )
                     # Schedule delayed first refresh instead of immediate call
                     hass.async_create_task(
@@ -1002,24 +1023,20 @@ async def async_setup_entry(
                 )
 
         for resource in resources:
-            if resource.classifier in [
-                ELEC_CONSUMPTION_CLASSIFIER,
-                GAS_CONSUMPTION_CLASSIFIER,
-                ELEC_EXPORT_CLASSIFIER,
-            ]:
+            if resource.classifier in LIFETIME_CLASSIFIERS:
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
-                if coordinator_key not in lifetime_coordinators:
-                    lifetime_coordinators[coordinator_key] = LifetimeCoordinator(
-                        hass, resource, daily_interval
+                if coordinator_key not in daily_coordinators:
+                    # Only export reaches here without one; it is the same
+                    # coordinator the Export (today) sensor uses below.
+                    daily_coordinators[coordinator_key] = DataCoordinator(
+                        hass, resource, daily_interval, track_days=True
                     )
                     hass.async_create_task(
-                        _delayed_first_refresh(
-                            lifetime_coordinators[coordinator_key], 10
-                        )
+                        _delayed_first_refresh(daily_coordinators[coordinator_key], 8)
                     )
 
                 lifetime_sensor = LifetimeEnergy(
-                    lifetime_coordinators[coordinator_key], resource, virtual_entity
+                    daily_coordinators[coordinator_key], resource, virtual_entity
                 )
                 lifetime_sensor.meter = meters.get(ELEC_CONSUMPTION_CLASSIFIER)
                 if resource.classifier == GAS_CONSUMPTION_CLASSIFIER:
@@ -1040,7 +1057,10 @@ async def async_setup_entry(
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
                 if coordinator_key not in daily_coordinators:
                     daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
+                        hass,
+                        resource,
+                        daily_interval,
+                        track_days=resource.classifier in LIFETIME_CLASSIFIERS,
                     )
                     hass.async_create_task(
                         _delayed_first_refresh(daily_coordinators[coordinator_key], 8)
@@ -1067,7 +1087,10 @@ async def async_setup_entry(
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
                 if coordinator_key not in daily_coordinators:
                     daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
+                        hass,
+                        resource,
+                        daily_interval,
+                        track_days=resource.classifier in LIFETIME_CLASSIFIERS,
                     )
                     # Schedule delayed first refresh instead of immediate call
                     hass.async_create_task(
@@ -1087,7 +1110,10 @@ async def async_setup_entry(
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
                 if coordinator_key not in daily_coordinators:
                     daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
+                        hass,
+                        resource,
+                        daily_interval,
+                        track_days=resource.classifier in LIFETIME_CLASSIFIERS,
                     )
                     # Schedule delayed first refresh instead of immediate call
                     hass.async_create_task(

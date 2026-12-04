@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 from glowmarkt import KWH
 import pytest
 
-from custom_components.hildebrandglow_dcc.sensor import daily_data, lifetime_data
+from custom_components.hildebrandglow_dcc.sensor import daily_data
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
@@ -51,5 +51,9 @@ async def test_cost_today_keeps_negative_half_hours(london) -> None:
 async def test_lifetime_counts_negative_half_hours_as_zero(london) -> None:
     """Per-day totals use the same floor as Usage (today)."""
     res = _resource("electricity.consumption", [0.5, -0.5, 0.25])
-    totals = await lifetime_data(london, res, date(2026, 6, 11))
-    assert totals == {date(2026, 6, 11): pytest.approx(0.75)}
+    total = await daily_data(london, res, catchup=False, since=date(2026, 6, 10))
+    assert total.value == pytest.approx(0.75)
+    assert total.days == {
+        date(2026, 6, 10): 0.0,
+        date(2026, 6, 11): pytest.approx(0.75),
+    }
