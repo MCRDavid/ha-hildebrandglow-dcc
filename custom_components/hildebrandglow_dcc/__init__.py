@@ -73,9 +73,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def _async_refresh_token(_now: datetime) -> None:
         """Sign in again so the token never reaches its 7 day expiry."""
         try:
-            glowmarkt.token = await hass.async_add_executor_job(
-                glowmarkt.authenticate
-            )
+            glowmarkt.token = await hass.async_add_executor_job(glowmarkt.authenticate)
         except Exception as ex:  # pylint: disable=broad-except
             _LOGGER.warning(
                 "Could not renew the Glowmarkt token, will try again in %s: %s",
