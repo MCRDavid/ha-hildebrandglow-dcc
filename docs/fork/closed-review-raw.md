@@ -57,3 +57,8 @@ Source: api.github.com/repos/jonandel/ha-hildebrandglow-dcc/issues?state=closed 
 - #34/#24: 1.3.0 shipped without migration code; users told to delete and re-add (history and Energy config survive); 1.3.5-beta added migration fix and "daily data sensors should not show gaps when the API fails". v1.3 changed sensors to ignore gaps to avoid breaking statistics. HA does not record unchanged values (common for gas).
 - #21 (wedobetter configurable scan intervals PR): jonandel kept defaults 15 min daily / 60 min tariff; deliberately does NOT await the first data pull at load, because past API outages made the whole integration fail to load; first pull starts 5 s after load. Accepted a resubmission.
 - #19: could not reproduce HA 2025.8.1 break; resolved by HA update.
+
+## Full list, items #2 to #60 (per_page=10 pages 2 to 6; some fields from a model summary)
+
+Issues of note: #60 gas rate not updating vs Bright (6c); #59 authentication failed (33c); #57 standing charge doubles after migrating (3c); #56 moving from HandyHat, same sensor names? (12c); #51 config via UI unsupported (2c); #49 stopped end Sept, Bright login hangs (5c); #48 migration handler not found (5c); #47 worked 2 days then cost but usage unknown (6c); #46 migration path from HandyHat (18c); #16 not refreshing after 2 h (2c); #14 setup issues, no entities, ConfigEntryNotReady, non 200 (64c); #10 data timing 3 h late, midnight reset at 01:00 (10c).
+PRs of note: #15 jonandel setup robustness (create hub and sensors first, unavailable until data); #12 daily data strategy; #22 configurable scan interval (merged). Rest: dependabot and deepsource style.
