@@ -49,11 +49,12 @@ class FakeResource:
         return {}
 
     def get_readings(self, t_from, t_to, period, func="sum", nulls=False):
-        """Two half-hours of 0.5 (kWh or pence) each."""
+        """Two half-hours of 0.5 (kWh or pence) each, from local midnight today."""
         self.periods.append((t_from, period))
+        start = max(t_from, dt_util.start_of_local_day())
         return [
-            [t_from, SimpleNamespace(value=0.5)],
-            [t_from + timedelta(minutes=30), SimpleNamespace(value=0.5)],
+            [start, SimpleNamespace(value=0.5)],
+            [start + timedelta(minutes=30), SimpleNamespace(value=0.5)],
         ]
 
     def get_tariff(self):
@@ -146,9 +147,11 @@ async def test_daily_sensors_sum_half_hours_from_local_midnight(setup):
     assert cost.attributes["last_reset"] == midnight.isoformat()
     assert cost.attributes["state_class"] == "total"
 
-    # The lifetime sensor also fetches from yesterday; the daily fetch is the
-    # one that starts at local midnight.
-    assert (midnight, "PT30M") in resources[0].periods
+    # Usage shares its request with the lifetime sensor, so it reads from
+    # yesterday's local midnight, once per refresh. Cost reads from today.
+    yesterday = dt_util.start_of_local_day(midnight.date() - timedelta(days=1))
+    assert set(resources[0].periods) == {(yesterday, "PT30M")}
+    assert set(resources[1].periods) == {(midnight, "PT30M")}
 
 
 async def test_statistics_imported_after_setup(setup):

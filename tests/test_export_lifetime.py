@@ -18,9 +18,10 @@ from custom_components.hildebrandglow_dcc.hourly_statistics import (
     HourlyStatisticsImporter,
 )
 from custom_components.hildebrandglow_dcc.sensor import (
-    LifetimeCoordinator,
+    DailyTotal,
+    DataCoordinator,
     LifetimeEnergy,
-    lifetime_data,
+    daily_data,
 )
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -119,7 +120,7 @@ def test_lifetime_names_and_ids() -> None:
 # --- Fetching per-day totals ---
 
 
-async def test_lifetime_data_groups_by_local_day(hass: HomeAssistant) -> None:
+async def test_per_day_totals_group_by_local_day(hass: HomeAssistant) -> None:
     """Half-hourly readings are summed into local (UK) days, across BST."""
     await hass.config.async_set_time_zone("Europe/London")
     with patch(
@@ -140,9 +141,13 @@ async def test_lifetime_data_groups_by_local_day(hass: HomeAssistant) -> None:
         ]
         res = _resource("electricity.consumption", "r")
         res.get_readings.return_value = readings
-        totals = await lifetime_data(hass, res, D0)
+        result = await daily_data(hass, res, catchup=False, since=D0)
 
-    assert totals == {D0: 1.5, D1: 0.25}
+    assert result.days == {D0: 1.5, D1: 0.25}
+    # Today's total comes from the same request.
+    assert result.value == 0.25
+    assert result.start == datetime(2026, 6, 11, tzinfo=dt_util.get_default_time_zone())
+    res.get_readings.assert_called_once()
     t_from, t_to, period, func, nulls = res.get_readings.call_args.args
     assert period == "PT30M"
     assert func == "sum"
@@ -150,20 +155,37 @@ async def test_lifetime_data_groups_by_local_day(hass: HomeAssistant) -> None:
     assert t_from == datetime(2026, 6, 10, tzinfo=dt_util.get_default_time_zone())
 
 
-async def test_lifetime_coordinator_caps_catch_up(hass: HomeAssistant) -> None:
+async def test_coordinator_caps_catch_up(hass: HomeAssistant) -> None:
     """The coordinator never asks for more than a week of history."""
     res = _resource("electricity.consumption", "r")
-    coordinator = LifetimeCoordinator(hass, res, 15)
+    coordinator = DataCoordinator(hass, res, 15)
     today = dt_util.now().date()
     with patch(
-        "custom_components.hildebrandglow_dcc.sensor.lifetime_data",
-        return_value={},
+        "custom_components.hildebrandglow_dcc.sensor.daily_data",
+        return_value=None,
     ) as fetch:
+        # Without a lifetime sensor only today is read.
         await coordinator._async_update_data()
-        assert fetch.call_args.args[2] == today - timedelta(days=1)
+        assert fetch.call_args.kwargs["since"] is None
+        coordinator.track_days = True
+        await coordinator._async_update_data()
+        assert fetch.call_args.kwargs["since"] == today - timedelta(days=1)
         coordinator.since = today - timedelta(days=30)
         await coordinator._async_update_data()
-        assert fetch.call_args.args[2] == today - timedelta(days=7)
+        assert fetch.call_args.kwargs["since"] == today - timedelta(days=7)
+
+
+async def test_lifetime_sensor_uses_days_from_coordinator(
+    hass: HomeAssistant,
+) -> None:
+    """The lifetime sensor takes the per-day totals from the shared data."""
+    sensor = _lifetime_sensor()
+    sensor.async_write_ha_state = MagicMock()
+    sensor.coordinator.data = DailyTotal(
+        value=2.0, start=dt_util.start_of_local_day(), days={D0: 10.0, D1: 2.0}
+    )
+    sensor._handle_coordinator_update()
+    assert sensor.native_value == 12.0
 
 
 # --- Full integration setup ---
@@ -394,3 +416,33 @@ async def test_export_gets_hourly_statistic(
         "Home smart electricity meter usage",
     ) in added
     assert not any("reactive" in classifier for classifier, _ in added)
+
+
+async def test_one_readings_request_per_resource_per_refresh(
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Today and lifetime sensors share one PT30M request per refresh."""
+    freezer.move_to("2026-06-11 09:00:00+01:00")
+    client = _mock_client()
+    await _setup(hass, freezer, client)
+    resources = {
+        r.classifier: r
+        for r in client.get_virtual_entities.return_value[0].get_resources()
+    }
+    for classifier in (
+        "electricity.consumption",
+        "gas.consumption",
+        "electricity.export",
+        "electricity.consumption.cost",
+    ):
+        assert resources[classifier].get_readings.call_count == 1, classifier
+
+    # The next scheduled refresh (15 minutes) again makes one request each.
+    freezer.tick(timedelta(minutes=15))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    for classifier in ("electricity.consumption", "gas.consumption"):
+        assert resources[classifier].get_readings.call_count == 2, classifier

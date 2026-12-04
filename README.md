@@ -126,8 +126,9 @@ Hildebrand does not publish a rate limit for the Glowmarkt API, so the integrati
 - It asks Glow to fetch missing readings from the DCC (a "catch-up") at most once every 30 minutes per meter resource, as Hildebrand recommends, however short the refresh interval.
 - Each request stays within the documented maximum range (10 days of half-hourly data, 31 days of hourly data). The hourly statistics request at most 10 days at a time, pausing one second between requests and backing off on errors or HTTP 429.
 - Glow sign-in tokens expire after 7 days, so the integration signs in again once a day.
+- The "(today)" and "(cumulative rolling)" sensors for a meter share one half-hourly readings request per refresh, rather than each reading today's data separately.
 
-With the default settings, one electricity and one gas meter with cost data make about 36 requests an hour (about 860 a day). An export meter adds about 11 an hour. Enabling the Rate and Standing charge sensors adds 1 an hour per meter, and the reactive energy sensors about 6 an hour each. The first hourly statistics import makes 3 or 4 requests per statistic for the default 30 day backfill.
+With the default settings, one electricity and one gas meter with cost data make about 28 requests an hour (about 670 a day). An export meter adds about 7 an hour. Enabling the Rate and Standing charge sensors adds 1 an hour per meter, and the reactive energy sensors about 6 an hour each. The first hourly statistics import makes 3 or 4 requests per statistic for the default 30 day backfill.
 
 ## Hourly statistics (Energy dashboard)
 
