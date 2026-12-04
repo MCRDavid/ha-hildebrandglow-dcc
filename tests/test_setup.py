@@ -272,11 +272,11 @@ async def test_cost_without_tariff_is_usage_only(
 
 
 async def test_options_reject_short_intervals(setup):
-    """Intervals under 5 minutes are refused with a translated error."""
+    """Intervals below the minimums are refused with a translated error."""
     hass, entry, _ = setup
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"daily_interval": 2, "tariff_interval": 60}
+        result["flow_id"], {"daily_interval": 5, "tariff_interval": 60}
     )
     assert result["type"] == "form"
-    assert result["errors"] == {"base": "interval_too_short"}
+    assert result["errors"] == {"daily_interval": "daily_interval_too_short"}
