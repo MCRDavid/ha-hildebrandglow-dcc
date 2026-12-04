@@ -1,13 +1,6 @@
-"""Fixtures for Hildebrand Glow (DCC) tests.
+"""Shared fixtures.
 
-Run with: pip install pytest-homeassistant-custom-component pyglowmarkt==0.5.6
-then: pytest tests
+Tests that set up the integration through Home Assistant request
+``enable_custom_integrations`` themselves. It is not autouse because it pulls
+in ``hass`` before ``recorder_mock``, which the recorder tests need first.
 """
-
-import pytest
-
-
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Enable custom integrations in every test."""
-    yield

@@ -14,6 +14,9 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.hildebrandglow_dcc.const import DOMAIN
+from custom_components.hildebrandglow_dcc.hourly_statistics import (
+    HourlyStatisticsImporter,
+)
 from custom_components.hildebrandglow_dcc.sensor import (
     LifetimeCoordinator,
     LifetimeEnergy,
@@ -176,10 +179,11 @@ def _mock_client(export_value: float = 4.2):
     gas = _resource("gas.consumption", "gas")
 
     def readings(value):
-        def _get(t_from, t_to, period, func, nulls):
-            if period == "P1D":
+        def _get(t_from, t_to, period, func, nulls=False):
+            if not nulls:
+                # Daily total for today: one reading
                 return [[t_from, KWH(value)]]
-            # PT30M: one reading at the start of each requested day
+            # Lifetime fetch: one reading at the start of each requested day
             return [
                 [t_from, KWH(value)],
                 [t_from + timedelta(days=1), KWH(value)],
@@ -239,7 +243,10 @@ async def _setup(hass: HomeAssistant, freezer: FrozenDateTimeFactory, client):
 
 
 async def test_setup_creates_export_and_lifetime_sensors(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """Export, reactive and lifetime sensors are created on the right devices."""
     freezer.move_to("2026-06-11 09:00:00+01:00")
@@ -284,7 +291,10 @@ async def test_setup_creates_export_and_lifetime_sensors(
 
 
 async def test_setup_without_export_resources(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """Accounts without export get no export sensors."""
     freezer.move_to("2026-06-11 09:00:00+01:00")
@@ -303,7 +313,10 @@ async def test_setup_without_export_resources(
 
 
 async def test_lifetime_restores_after_restart(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """Stored state is carried on, not counted twice."""
     freezer.move_to("2026-06-11 09:00:00+01:00")
@@ -332,7 +345,10 @@ async def test_lifetime_restores_after_restart(
 
 
 async def test_lifetime_adopts_beta_state(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """A state saved by the 1.6.0 betas (no extra data) is carried on."""
     freezer.move_to("2026-06-11 09:00:00+01:00")
@@ -353,3 +369,28 @@ async def test_lifetime_adopts_beta_state(
         "sensor.home_smart_electricity_meter_usage_cumulative_rolling"
     )
     assert float(state.state) == 500.0
+
+
+async def test_export_gets_hourly_statistic(
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Export is imported as an hourly kWh statistic named after the meter."""
+    freezer.move_to("2026-06-11 09:00:00+01:00")
+    added = []
+    original = HourlyStatisticsImporter.add_resource
+
+    def spy(self, resource, name):
+        added.append((resource.classifier, name))
+        return original(self, resource, name)
+
+    with patch.object(HourlyStatisticsImporter, "add_resource", spy):
+        await _setup(hass, freezer, _mock_client())
+    assert ("electricity.export", "Home smart electricity meter export") in added
+    assert (
+        "electricity.consumption",
+        "Home smart electricity meter usage",
+    ) in added
+    assert not any("reactive" in classifier for classifier, _ in added)
