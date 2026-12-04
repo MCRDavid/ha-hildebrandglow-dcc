@@ -5,21 +5,25 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, time, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 import logging
+from typing import Any
 
 import requests
 from requests.exceptions import ConnectionError, HTTPError, Timeout
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy
+from homeassistant.const import UnitOfEnergy, UnitOfReactiveEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
@@ -27,7 +31,17 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_DAILY_INTERVAL, CONF_TARIFF_INTERVAL, DOMAIN
+from .const import (
+    CONF_DAILY_INTERVAL,
+    CONF_TARIFF_INTERVAL,
+    DOMAIN,
+    ELEC_CONSUMPTION_CLASSIFIER,
+    ELEC_EXPORT_CLASSIFIER,
+    ELEC_EXPORT_REACTIVE_CLASSIFIER,
+    ELEC_IMPORT_REACTIVE_CLASSIFIER,
+    GAS_CONSUMPTION_CLASSIFIER,
+    LIFETIME_MAX_CATCHUP_DAYS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -114,12 +128,60 @@ class TariffCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Failed to fetch tariff data: {ex}") from ex
 
 
+class LifetimeCoordinator(DataUpdateCoordinator):
+    """Data update coordinator for the lifetime (cumulative) sensors.
+
+    Returns a dict of local date -> kWh total for every day from `since` up to
+    today. Yesterday is always included so that readings which reach the DCC
+    late are still counted once they arrive.
+    """
+
+    def __init__(self, hass: HomeAssistant, resource, daily_interval) -> None:
+        """Initialize lifetime coordinator."""
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"Lifetime Data {resource.classifier}",
+            update_interval=timedelta(minutes=daily_interval),
+        )
+        self.resource = resource
+        # The first day still to be fetched. Set by the lifetime sensor once
+        # it has restored its state; None means "from yesterday".
+        self.since: date | None = None
+
+    async def _async_update_data(self) -> dict[date, float]:
+        """Fetch per-day totals from the readings API endpoint."""
+        _LOGGER.debug(
+            "LifetimeCoordinator updating for resource %s", self.resource.classifier
+        )
+        today = dt_util.now().date()
+        start = today - timedelta(days=1)
+        if self.since is not None:
+            start = max(
+                min(self.since, start),
+                today - timedelta(days=LIFETIME_MAX_CATCHUP_DAYS),
+            )
+        try:
+            return await lifetime_data(self.hass, self.resource, start)
+        except HTTPError as ex:
+            raise UpdateFailed(
+                f"HTTP Error fetching lifetime data: {ex}, Status Code: {ex.response.status_code}"
+            ) from ex
+        except Timeout as ex:
+            raise UpdateFailed(f"Timeout fetching lifetime data: {ex}") from ex
+        except ConnectionError as ex:
+            raise UpdateFailed(f"Connection error fetching lifetime data: {ex}") from ex
+        except Exception as ex:
+            _LOGGER.exception("Unexpected exception fetching lifetime data: %s", ex)
+            raise UpdateFailed(f"Unknown error fetching lifetime data: {ex}") from ex
+
+
 # --- HELPER FUNCTIONS ---
 
 
 def supply_type(resource) -> str:
     """Return supply type."""
-    if "electricity.consumption" in resource.classifier:
+    if resource.classifier.startswith("electricity."):
         return "electricity"
     if "gas.consumption" in resource.classifier:
         return "gas"
@@ -213,6 +275,35 @@ async def daily_data(hass: HomeAssistant, resource) -> float:
     except Exception as ex:
         _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
         return None
+
+
+async def lifetime_data(hass: HomeAssistant, resource, start: date) -> dict:
+    """Get per-day totals (local days) from `start` to now from the API.
+
+    Uses half-hourly readings so that each reading can be put in the right
+    local day, whatever the time zone or daylight saving offset.
+    """
+    t_from = dt_util.start_of_local_day(start)
+    t_to = dt_util.now().replace(second=0, microsecond=0)
+    _LOGGER.debug(
+        "Get lifetime readings from %s to %s for %s", t_from, t_to, resource.classifier
+    )
+    readings = await hass.async_add_executor_job(
+        resource.get_readings, t_from, t_to, "PT30M", "sum", True
+    )
+    totals: dict[date, float] = {}
+    day = start
+    while day <= t_to.date():
+        totals[day] = 0.0
+        day += timedelta(days=1)
+    for when, value in readings or []:
+        if value.value is None:
+            continue
+        day = dt_util.as_local(when).date()
+        if day in totals:
+            totals[day] += float(value.value)
+    _LOGGER.debug("Lifetime totals for %s: %s", resource.classifier, totals)
+    return totals
 
 
 async def tariff_data(hass: HomeAssistant, resource):
@@ -366,6 +457,223 @@ class Cost(GlowDCCSensor):
         self._attr_native_value = round(data / 100, 2)
 
 
+class ExportUsage(GlowDCCSensor):
+    """Sensor object for electricity exported to the grid today."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:transmission-tower-export"
+    _attr_name = "Export (today)"
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+
+    def __init__(
+        self, coordinator: DataUpdateCoordinator, resource, virtual_entity
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, resource, virtual_entity)
+        self.meter = None
+        self._attr_unique_id = f"{resource.id}_export_today"
+        _LOGGER.debug(
+            "Created ExportUsage sensor with unique_id: %s", self._attr_unique_id
+        )
+
+    @callback
+    def _update_native_value(self, data: float) -> None:
+        """Set the native value for export sensor from coordinator data."""
+        self._attr_native_value = round(max(0.0, data), 2)
+
+
+class ReactiveEnergyToday(GlowDCCSensor):
+    """Sensor object for reactive energy imported or exported today."""
+
+    _attr_device_class = SensorDeviceClass.REACTIVE_ENERGY
+    _attr_entity_registry_enabled_default = False
+    _attr_has_entity_name = True
+    _attr_native_unit_of_measurement = (
+        UnitOfReactiveEnergy.KILO_VOLT_AMPERE_REACTIVE_HOUR
+    )
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+
+    def __init__(
+        self, coordinator: DataUpdateCoordinator, resource, virtual_entity
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, resource, virtual_entity)
+        self.meter = None
+        if resource.classifier == ELEC_IMPORT_REACTIVE_CLASSIFIER:
+            self._attr_name = "Reactive import (today)"
+        else:
+            self._attr_name = "Reactive export (today)"
+        self._attr_unique_id = f"{resource.id}_reactive_{resource.classifier}_today"
+        _LOGGER.debug(
+            "Created ReactiveEnergyToday sensor with unique_id: %s",
+            self._attr_unique_id,
+        )
+
+    @callback
+    def _update_native_value(self, data: float) -> None:
+        """Set the native value for reactive sensor from coordinator data."""
+        self._attr_native_value = round(max(0.0, data), 2)
+
+
+@dataclass
+class LifetimeExtraStoredData(ExtraStoredData):
+    """State kept between restarts by a lifetime sensor."""
+
+    baseline: float
+    days: dict[str, float]
+    folded_through: str | None
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return a dict representation of the stored data."""
+        return {
+            "baseline": self.baseline,
+            "days": self.days,
+            "folded_through": self.folded_through,
+        }
+
+    @classmethod
+    def from_dict(cls, restored: dict[str, Any]) -> LifetimeExtraStoredData | None:
+        """Initialize stored data from a dict."""
+        try:
+            return cls(
+                float(restored["baseline"]),
+                {str(k): float(v) for k, v in restored["days"].items()},
+                restored.get("folded_through"),
+            )
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+
+
+class LifetimeEnergy(GlowDCCSensor, RestoreSensor):
+    """Ever-increasing energy total, built up from daily totals.
+
+    Unlike the "(today)" sensors this never resets at midnight, so it behaves
+    like a meter reading and suits the Energy dashboard. It starts from zero
+    when first added, so it is not the reading on the meter itself.
+
+    Today and yesterday stay open, so data that reaches the DCC late is still
+    added. Older days are folded into a fixed baseline. The total never goes
+    down: if the DCC revises a day downwards the higher figure is kept.
+    """
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_has_entity_name = True
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_suggested_display_precision = 2
+
+    def __init__(
+        self, coordinator: LifetimeCoordinator, resource, virtual_entity
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, resource, virtual_entity)
+        self.meter = None
+        if resource.classifier == ELEC_EXPORT_CLASSIFIER:
+            self._attr_name = "Export (cumulative rolling)"
+            self._attr_unique_id = f"{resource.id}_export_rolling"
+            self._attr_icon = "mdi:transmission-tower-export"
+        else:
+            self._attr_name = "Usage (cumulative rolling)"
+            self._attr_unique_id = f"{resource.id}_usage_rolling"
+            if resource.classifier == GAS_CONSUMPTION_CLASSIFIER:
+                self._attr_icon = "mdi:fire"
+        self._baseline = 0.0
+        self._days: dict[date, float] = {}
+        self._folded_through: date | None = None
+        # Set when only a bare state was restored (from the 1.6.0 betas):
+        # the first update then carries that state on instead of re-adding.
+        self._adopt_total: float | None = None
+        _LOGGER.debug(
+            "Created LifetimeEnergy sensor with unique_id: %s", self._attr_unique_id
+        )
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the running total, then start listening for updates."""
+        extra = await self.async_get_last_extra_data()
+        stored = LifetimeExtraStoredData.from_dict(extra.as_dict()) if extra else None
+        if stored is not None:
+            self._baseline = stored.baseline
+            self._days = {date.fromisoformat(k): v for k, v in stored.days.items()}
+            if stored.folded_through:
+                self._folded_through = date.fromisoformat(stored.folded_through)
+            self._attr_native_value = round(self._total(), 3)
+        elif (last := await self.async_get_last_state()) is not None:
+            try:
+                self._adopt_total = float(last.state)
+                self._attr_native_value = round(self._adopt_total, 3)
+            except (TypeError, ValueError):
+                self._adopt_total = None
+        _LOGGER.debug(
+            "Restored %s: baseline=%s days=%s folded_through=%s adopt=%s",
+            self._attr_unique_id,
+            self._baseline,
+            self._days,
+            self._folded_through,
+            self._adopt_total,
+        )
+        self._set_since()
+        await super().async_added_to_hass()
+
+    @property
+    def extra_restore_state_data(self) -> LifetimeExtraStoredData:
+        """Return the data needed to carry on after a restart."""
+        return LifetimeExtraStoredData(
+            self._baseline,
+            {k.isoformat(): v for k, v in self._days.items()},
+            self._folded_through.isoformat() if self._folded_through else None,
+        )
+
+    def _total(self) -> float:
+        return self._baseline + sum(self._days.values())
+
+    def _set_since(self) -> None:
+        """Tell the coordinator which days it still needs to fetch."""
+        candidates = [d for d in self._days]
+        if self._folded_through is not None:
+            candidates.append(self._folded_through + timedelta(days=1))
+        self.coordinator.since = min(candidates) if candidates else None
+
+    @callback
+    def _update_native_value(self, data: dict[date, float]) -> None:
+        """Fold the per-day totals from the coordinator into the running total."""
+        if not data:
+            return
+        previous = self._total()
+        newest = max(data)
+        for day in sorted(data):
+            if self._folded_through is not None and day <= self._folded_through:
+                continue
+            value = max(0.0, data[day])
+            self._days[day] = max(self._days.get(day, 0.0), value)
+
+        if self._adopt_total is not None:
+            # Carry on from the beta's total rather than adding today again.
+            self._baseline = self._adopt_total - sum(self._days.values())
+            self._adopt_total = None
+            previous = self._total()
+
+        # Close every day older than yesterday.
+        keep_from = newest - timedelta(days=1)
+        for day in sorted(d for d in self._days if d < keep_from):
+            self._baseline += self._days.pop(day)
+            self._folded_through = day
+        if (
+            self._folded_through is None
+            or self._folded_through < keep_from - timedelta(days=1)
+        ):
+            self._folded_through = keep_from - timedelta(days=1)
+
+        self._set_since()
+        total = self._total()
+        if total < previous:
+            # Should not happen, but never let a meter style total go down.
+            self._baseline += previous - total
+            total = previous
+        self._attr_native_value = round(total, 3)
+
+
 class Standing(CoordinatorEntity, SensorEntity):
     """An entity using CoordinatorEntity."""
 
@@ -463,6 +771,7 @@ async def async_setup_entry(
     meters: dict = {}
     daily_coordinators: dict[str, DataCoordinator] = {}
     tariff_coordinators: dict[str, TariffCoordinator] = {}
+    lifetime_coordinators: dict[str, LifetimeCoordinator] = {}
 
     glowmarkt = hass.data[DOMAIN][entry.entry_id]["client"]
     # Get the daily and tariff intervals from the stored data, with a fallback default.
@@ -565,6 +874,67 @@ async def async_setup_entry(
                 entities.append(rate_sensor)
                 _LOGGER.debug(
                     "Added Rate sensor to list for entity %s", resource.classifier
+                )
+
+        for resource in resources:
+            if resource.classifier in [
+                ELEC_CONSUMPTION_CLASSIFIER,
+                GAS_CONSUMPTION_CLASSIFIER,
+                ELEC_EXPORT_CLASSIFIER,
+            ]:
+                coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
+                if coordinator_key not in lifetime_coordinators:
+                    lifetime_coordinators[coordinator_key] = LifetimeCoordinator(
+                        hass, resource, daily_interval
+                    )
+                    hass.async_create_task(
+                        _delayed_first_refresh(
+                            lifetime_coordinators[coordinator_key], 10
+                        )
+                    )
+
+                lifetime_sensor = LifetimeEnergy(
+                    lifetime_coordinators[coordinator_key], resource, virtual_entity
+                )
+                lifetime_sensor.meter = meters.get(ELEC_CONSUMPTION_CLASSIFIER)
+                if resource.classifier == GAS_CONSUMPTION_CLASSIFIER:
+                    lifetime_sensor.meter = meters.get(GAS_CONSUMPTION_CLASSIFIER)
+                entities.append(lifetime_sensor)
+                _LOGGER.debug(
+                    "Added Lifetime sensor to list for entity %s", resource.classifier
+                )
+
+            if (
+                resource.classifier == ELEC_EXPORT_CLASSIFIER
+                or resource.classifier
+                in [
+                    ELEC_IMPORT_REACTIVE_CLASSIFIER,
+                    ELEC_EXPORT_REACTIVE_CLASSIFIER,
+                ]
+            ):
+                coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
+                if coordinator_key not in daily_coordinators:
+                    daily_coordinators[coordinator_key] = DataCoordinator(
+                        hass, resource, daily_interval
+                    )
+                    hass.async_create_task(
+                        _delayed_first_refresh(daily_coordinators[coordinator_key], 8)
+                    )
+
+                if resource.classifier == ELEC_EXPORT_CLASSIFIER:
+                    sensor = ExportUsage(
+                        daily_coordinators[coordinator_key], resource, virtual_entity
+                    )
+                else:
+                    sensor = ReactiveEnergyToday(
+                        daily_coordinators[coordinator_key], resource, virtual_entity
+                    )
+                sensor.meter = meters.get(ELEC_CONSUMPTION_CLASSIFIER)
+                entities.append(sensor)
+                _LOGGER.debug(
+                    "Added %s sensor to list for entity %s",
+                    type(sensor).__name__,
+                    resource.classifier,
                 )
 
         for resource in resources:
