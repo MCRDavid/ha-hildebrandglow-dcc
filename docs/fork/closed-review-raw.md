@@ -49,3 +49,11 @@ Source: api.github.com/repos/jonandel/ha-hildebrandglow-dcc/issues?state=closed 
 - daily_data sums PT30M readings including negatives; hourly_statistics has no negative clamp found by grep. Root-cause candidate: clamp each half-hour at 0 (mirrors Hildebrand overnight replacement of negative half-hours with the meter's stored zero).
 - Export sensors are on the existing meter device (GlowDCCSensor.device_info uses self.meter when set). Need to confirm ExportUsage gets meter assigned (self.meter = None in __init__).
 - "Request failed" from pyglowmarkt RuntimeError still logged as "Unexpected exception ... Please open an issue" in daily_data, catch-up and elsewhere: maintainer planned to report these as Glow API problems (#69).
+
+## Comments batch 3: #41, #39, #34, #24, #21, #19
+
+- #39 jonandel 2025-09: fresh install failures were Bright setup (terms not accepted, supplier switch, Hildebrand not configured) or two installations on the account (old address) which Hildebrand support must remove. "the API has very limited error codes". Multi-hour API gaps are "upstream". 1.4.1-beta added HTTP error reporting.
+- #41 multiple installations fixed in 1.4.1-beta.
+- #34/#24: 1.3.0 shipped without migration code; users told to delete and re-add (history and Energy config survive); 1.3.5-beta added migration fix and "daily data sensors should not show gaps when the API fails". v1.3 changed sensors to ignore gaps to avoid breaking statistics. HA does not record unchanged values (common for gas).
+- #21 (wedobetter configurable scan intervals PR): jonandel kept defaults 15 min daily / 60 min tariff; deliberately does NOT await the first data pull at load, because past API outages made the whole integration fail to load; first pull starts 5 s after load. Accepted a resubmission.
+- #19: could not reproduce HA 2025.8.1 break; resolved by HA update.
