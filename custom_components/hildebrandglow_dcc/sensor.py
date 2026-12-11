@@ -238,24 +238,31 @@ class TariffCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(minutes=tariff_interval),
         )
         self.resource = resource
+        # Whether Glowmarkt has a tariff for the meter: None until the first
+        # successful read, and unchanged by failed reads, so an outage is
+        # never taken for a missing tariff.
+        self.has_tariff: bool | None = None
 
     async def _async_update_data(self):
         """Fetch the tariff, or None when Glowmarkt has no tariff for the meter.
 
         A meter without a tariff is a normal state, not a failed update: the
-        Rate and Standing charge sensors are unavailable and Cost (today) has
-        no standing charge, while a repair issue tells the user how to add
-        one. Only Glowmarkt or network failures fail the update.
+        Rate, Standing charge and Cost (today) sensors are unavailable and no
+        cost statistics are imported, as Glowmarkt prices every half-hour at
+        zero without a tariff. A repair issue tells the user how to add one.
+        Only Glowmarkt or network failures fail the update.
         """
         _LOGGER.debug(
             "TariffCoordinator updating for resource %s", self.resource.classifier
         )
         try:
-            return await tariff_data(self.hass, self.resource)
+            tariff = await tariff_data(self.hass, self.resource)
         except Exception as ex:
             if is_glowmarkt_failure(ex):
                 raise glowmarkt_update_failed(ex, "the tariff", self.resource) from ex
             raise
+        self.has_tariff = tariff is not None
+        return tariff
 
 
 # --- HELPER FUNCTIONS ---
@@ -556,7 +563,20 @@ class Cost(GlowDCCSensor):
         """Recalculate when the tariff changes."""
         if self._usage is not None:
             self._recalculate()
-            self.async_write_ha_state()
+        self.async_write_ha_state()
+
+    @property
+    def available(self) -> bool:
+        """Unavailable while Glowmarkt has no tariff for the meter.
+
+        Without a tariff Glowmarkt prices every half-hour at zero, so a cost
+        of 0.00 would look real but mean nothing.
+        """
+        if self.tariff_coordinator is not None and (
+            self.tariff_coordinator.has_tariff is False
+        ):
+            return False
+        return super().available
 
     def _standing_charge(self) -> float | None:
         """Return today's standing charge in GBP, if the tariff is known."""
@@ -936,6 +956,23 @@ def _schedule_statistics_import(
     )
 
 
+def _tariff_lookup(
+    tariff_coordinators: dict[str, TariffCoordinator], key: str
+) -> Callable[[], bool | None]:
+    """Return whether the meter behind a cost resource has a tariff.
+
+    The tariff coordinator is looked up when called, as it may be created
+    after the cost resource is registered. A cost resource without a usage
+    resource has no tariff to check, so its costs are imported as sent.
+    """
+
+    def has_tariff() -> bool | None:
+        coordinator = tariff_coordinators.get(key)
+        return True if coordinator is None else coordinator.has_tariff
+
+    return has_tariff
+
+
 # --- ASYNC SETUP ENTRY FUNCTION ---
 
 
@@ -973,8 +1010,16 @@ async def async_setup_entry(
                     kind = "cost"
                 elif resource.classifier == ELEC_EXPORT_CLASSIFIER:
                     kind = "export"
+                has_tariff = None
+                if kind == "cost":
+                    has_tariff = _tariff_lookup(
+                        tariff_coordinators,
+                        f"{virtual_entity.id}_{resource.classifier.removesuffix('.cost')}",
+                    )
                 importer.add_resource(
-                    resource, f"{device_name(resource, virtual_entity)} {kind}"
+                    resource,
+                    f"{device_name(resource, virtual_entity)} {kind}",
+                    has_tariff,
                 )
             if resource.classifier in ["electricity.consumption", "gas.consumption"]:
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"

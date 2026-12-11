@@ -15,7 +15,7 @@ later poll, and the sums after them are recalculated.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
@@ -315,6 +315,10 @@ class StatisticsSource:
     resource: Any
     statistic_id: str
     metadata: StatisticMetaData
+    # For a cost resource: whether its meter has a tariff (None if not known
+    # yet). Without one Glowmarkt prices every half-hour at zero, so cost rows
+    # are only written once a tariff is known; the backfill then fills them in.
+    has_tariff: Callable[[], bool | None] | None = None
     # Earliest hour backfilled since this importer started; avoids refetching
     # the whole backfill window every poll for a meter that has no data.
     backfilled_from: datetime | None = None
@@ -340,7 +344,12 @@ class HourlyStatisticsImporter:
         self._usage_until: dict[str, datetime] = {}
         self._lock = asyncio.Lock()
 
-    def add_resource(self, resource, name: str) -> None:
+    def add_resource(
+        self,
+        resource,
+        name: str,
+        has_tariff: Callable[[], bool | None] | None = None,
+    ) -> None:
         """Register a Glowmarkt resource for import."""
         stat_id = statistic_id(resource.classifier, resource.id)
         if any(source.statistic_id == stat_id for source in self.sources):
@@ -350,6 +359,7 @@ class HourlyStatisticsImporter:
                 resource=resource,
                 statistic_id=stat_id,
                 metadata=statistic_metadata(stat_id, name, resource.classifier),
+                has_tariff=has_tariff,
             )
         )
         _LOGGER.debug("Hourly statistics for %s -> %s", resource.classifier, stat_id)
@@ -383,6 +393,13 @@ class HourlyStatisticsImporter:
         self, source: StatisticsSource, now: datetime | None = None
     ) -> int:
         """Fetch the window for one source and write it. Returns rows written."""
+        if source.has_tariff is not None and source.has_tariff() is not True:
+            _LOGGER.debug(
+                "Skipping %s until Glowmarkt has a tariff for the meter, as its "
+                "costs are zero without one",
+                source.statistic_id,
+            )
+            return 0
         now = now or dt_util.utcnow()
         end = floor_hour(now)
         window_start, backfill_start = await self._async_window_start(source, now)
