@@ -56,5 +56,11 @@
       "daily_interval_too_short": "Must be at least 15 minutes. Meter readings reach Glow every 30 minutes at best, and faster polling only adds load on the Hildebrand Glow API.",
       "tariff_interval_too_short": "Must be at least 30 minutes. Tariffs change at most once a day, and faster polling only adds load on the Hildebrand Glow API."
     }
+  },
+  "issues": {
+    "missing_tariff": {
+      "title": "No tariff for your {supply} meter",
+      "description": "Glowmarkt has no tariff for your {supply} meter, so the Rate and Standing charge sensors are unavailable and Cost (today) does not include a standing charge. Usage readings are not affected.\n\nTo fix this, add your tariff in the Bright app. If the app does not save it, ask Hildebrand support to set it for you. This message clears by itself once Glowmarkt returns a tariff. If you track costs another way, such as through your supplier's integration, you can ignore this message."
+    }
   }
 }

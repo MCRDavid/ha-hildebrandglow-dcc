@@ -23,7 +23,7 @@ from custom_components.hildebrandglow_dcc.const import (
 from homeassistant.components.recorder.statistics import list_statistic_ids
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 H = timedelta(hours=1)
@@ -268,7 +268,10 @@ async def test_cost_without_tariff_is_usage_only(
     cost = hass.states.get(cost_id)
     assert cost.state == "0.01"
     assert cost.attributes["standing_charge"] is None
+    issue_id = f"missing_tariff_{CLASSIFIERS['electricity.consumption']}"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
     assert await hass.config_entries.async_unload(entry.entry_id)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
 
 
 async def test_options_reject_short_intervals(setup):
