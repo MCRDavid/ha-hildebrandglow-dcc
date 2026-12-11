@@ -8,10 +8,10 @@
   "dependencies": [
     "recorder"
   ],
-  "documentation": "https://github.com/jonandel/ha-hildebrandglow-dcc",
+  "documentation": "https://github.com/MCRDavid/ha-hildebrandglow-dcc",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/jonandel/ha-hildebrandglow-dcc/issues",
+  "issue_tracker": "https://github.com/MCRDavid/ha-hildebrandglow-dcc/issues",
   "requirements": [
     "pyglowmarkt==0.5.6"
   ],

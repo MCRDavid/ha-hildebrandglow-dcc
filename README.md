@@ -10,6 +10,10 @@ The original from (HandyHat) of this project is now declared as abandoned, so af
 The idea is that this new Repo will be a place where the community of users can contribute, and collectively we can improve this Integration.
 
 > **About this fork (MCRDavid/ha-hildebrandglow-dcc).** This fork tracks [jonandel/ha-hildebrandglow-dcc](https://github.com/jonandel/ha-hildebrandglow-dcc) and adds upstream pull requests that have not been merged there yet: accurate Energy dashboard statistics (#89), migration from the HandyHat integration (#91), long-term statistics for the tariff sensors (#67), export and lifetime sensors, and the new brand images (#93). It uses the same domain, so it replaces upstream rather than sitting beside it. To install it, add `https://github.com/MCRDavid/ha-hildebrandglow-dcc` to HACS as a custom repository (type **Integration**); full steps are in [docs/fork/fork-workflow.md](docs/fork/fork-workflow.md).
+>
+> [![Open your Home Assistant instance and open this fork inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=MCRDavid&repository=ha-hildebrandglow-dcc&category=integration)
+>
+> Report problems with this fork in [its issue tracker](https://github.com/MCRDavid/ha-hildebrandglow-dcc/issues). How fork changes are offered upstream: [docs/fork/upstream-plan.md](docs/fork/upstream-plan.md).
 
 Note: in order to create debugging information as the integration is setup, then you need to configure the logger (for debug) as defined below - ie BEFORE, you 'Add Integration'.
 Please Note: in this version of the Integration, the devices and sensors are defined once the integration is setup (the part where you have added the integration, and then entered your Glow username and Password).  

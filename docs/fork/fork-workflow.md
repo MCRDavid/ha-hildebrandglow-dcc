@@ -2,7 +2,8 @@
 
 - `upstream` remote: `https://github.com/jonandel/ha-hildebrandglow-dcc` (branch `main`).
 - `main` on this fork tracks upstream `main`. On top it carries adopted upstream PRs (merged with merge commits, so their original commits stay identical to upstream's) and fork-only files under `docs/fork/`, `PROGRESS.md` and the sync workflow.
-- The integration keeps upstream's domain (`hildebrandglow_dcc`), folder layout, `manifest.json` codeowners and URLs, so any change can go upstream unchanged.
+- The integration keeps upstream's domain (`hildebrandglow_dcc`), folder layout and `manifest.json` codeowners. Fork-only differences in `manifest.json` are the version number and the documentation and issue tracker URLs, which point at this fork so its users report problems here. Those never go upstream.
+- How changes are offered upstream, one small PR per topic: [upstream-plan.md](upstream-plan.md).
 
 ## Keeping main in sync
 
