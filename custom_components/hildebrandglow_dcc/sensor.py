@@ -20,6 +20,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import UnitOfEnergy, UnitOfReactiveEnergy
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.restore_state import ExtraStoredData
@@ -75,9 +76,10 @@ CATCHUP_MIN_INTERVAL = timedelta(minutes=30)
 # catch-up by a fraction of a second.
 CATCHUP_TOLERANCE = timedelta(seconds=30)
 
-# Meters already warned about having no tariff, so the warning isn't repeated
-# every hour now that Cost (today) reads the tariff for the standing charge.
-_NO_TARIFF_WARNED: set[str] = set()
+# Where the README explains what to do when a meter has no tariff.
+MISSING_TARIFF_URL = (
+    "https://github.com/jonandel/ha-hildebrandglow-dcc#no-tariff-in-the-bright-app"
+)
 
 # Where Hildebrand announces Glowmarkt outages. They have no status page.
 GLOWMARKT_FORUM = "https://forum.glowmarkt.com"
@@ -238,21 +240,18 @@ class TariffCoordinator(DataUpdateCoordinator):
         self.resource = resource
 
     async def _async_update_data(self):
-        """Fetch data from tariff API endpoint."""
+        """Fetch the tariff, or None when Glowmarkt has no tariff for the meter.
+
+        A meter without a tariff is a normal state, not a failed update: the
+        Rate and Standing charge sensors are unavailable and Cost (today) has
+        no standing charge, while a repair issue tells the user how to add
+        one. Only Glowmarkt or network failures fail the update.
+        """
         _LOGGER.debug(
             "TariffCoordinator updating for resource %s", self.resource.classifier
         )
         try:
-            tariff = await tariff_data(self.hass, self.resource)
-            if tariff is None:
-                # If tariff_data returns None, it means no data was successfully fetched.
-                # Raise UpdateFailed to mark coordinator unavailable and propagate to sensors.
-                raise UpdateFailed(
-                    f"No tariff data received for {self.resource.classifier}"
-                )
-            return tariff
-        except UpdateFailed:
-            raise
+            return await tariff_data(self.hass, self.resource)
         except Exception as ex:
             if is_glowmarkt_failure(ex):
                 raise glowmarkt_update_failed(ex, "the tariff", self.resource) from ex
@@ -387,27 +386,51 @@ def _per_day_totals(readings, first: date, last: date) -> dict[date, float]:
     return totals
 
 
+def missing_tariff_issue_id(resource) -> str:
+    """Return the repair issue id for a meter without a tariff."""
+    return f"missing_tariff_{resource.id}"
+
+
 async def tariff_data(hass: HomeAssistant, resource):
-    """Get tariff data from the API."""
+    """Get the meter's tariff, or None if Glowmarkt has none for it.
+
+    With no tariff Glowmarkt answers with an empty data list, and pyglowmarkt
+    0.5.6 then raises UnboundLocalError at its final ``return t``. That means
+    no tariff is set in the Bright app, so a repair issue says so until a
+    tariff appears. Any other error from parsing is left to the coordinator,
+    so a changed API response shows up as a bug rather than as no tariff.
+    """
+    issue_id = missing_tariff_issue_id(resource)
     try:
         tariff = await hass.async_add_executor_job(resource.get_tariff)
-        _LOGGER.debug(
-            "Successful GET to https://api.glowmarkt.com/api/v0-1/resource/%s/tariff",
-            resource.id,
-        )
-        return tariff
     except UnboundLocalError:
         supply = supply_type(resource)
-        if resource.id in _NO_TARIFF_WARNED:
-            _LOGGER.debug("Still no tariff data for %s meter", supply)
-            return None
-        _NO_TARIFF_WARNED.add(resource.id)
-        _LOGGER.warning(
-            "No tariff data found for %s meter (id: %s), so Cost (today) will not include the standing charge. If you don't see tariff data for this meter in the Bright app, please disable the associated rate and standing charge sensors",
-            supply,
-            resource.id,
+        if ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None:
+            _LOGGER.info(
+                "Glowmarkt has no tariff for the %s meter (id: %s). Rate "
+                "and Standing charge are unavailable and Cost (today) has no "
+                "standing charge until a tariff is set in the Bright app",
+                supply,
+                resource.id,
+            )
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            is_persistent=False,
+            learn_more_url=MISSING_TARIFF_URL,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="missing_tariff",
+            translation_placeholders={"supply": supply},
         )
         return None
+    _LOGGER.debug(
+        "Successful GET to https://api.glowmarkt.com/api/v0-1/resource/%s/tariff",
+        resource.id,
+    )
+    ir.async_delete_issue(hass, DOMAIN, issue_id)
+    return tariff
 
 
 async def _delayed_first_refresh(coordinator: DataUpdateCoordinator, delay: int = 5):
@@ -816,14 +839,13 @@ class Standing(CoordinatorEntity, SensorEntity):
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
-        if self.coordinator.data:
-            value = tariff_value(self.coordinator.data, "standing_charge")
-            self._attr_native_value = None if value is None else round(value, 4)
-            self.async_write_ha_state()
+        value = tariff_value(self.coordinator.data, "standing_charge")
+        self._attr_native_value = None if value is None else round(value, 4)
+        self.async_write_ha_state()
 
     @property
     def available(self) -> bool:
-        """Unavailable when Glowmarkt's tariff has no standing charge."""
+        """Unavailable when the meter has no tariff or it has no standing charge."""
         return super().available and self._attr_native_value is not None
 
     @property
@@ -866,14 +888,13 @@ class Rate(CoordinatorEntity, SensorEntity):
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
-        if self.coordinator.data:
-            value = tariff_value(self.coordinator.data, "rate")
-            self._attr_native_value = None if value is None else round(value, 4)
-            self.async_write_ha_state()
+        value = tariff_value(self.coordinator.data, "rate")
+        self._attr_native_value = None if value is None else round(value, 4)
+        self.async_write_ha_state()
 
     @property
     def available(self) -> bool:
-        """Unavailable when Glowmarkt's tariff has no unit rate."""
+        """Unavailable when the meter has no tariff or it has no unit rate."""
         return super().available and self._attr_native_value is not None
 
     @property
@@ -1110,6 +1131,16 @@ async def async_setup_entry(
                 )
                 entities.append(cost_sensor)
                 _LOGGER.debug("Added Electricity Cost sensor to list.")
+
+    @callback
+    def _delete_missing_tariff_issues() -> None:
+        """Remove this entry's missing tariff issues when it unloads."""
+        for coordinator in tariff_coordinators.values():
+            ir.async_delete_issue(
+                hass, DOMAIN, missing_tariff_issue_id(coordinator.resource)
+            )
+
+    entry.async_on_unload(_delete_missing_tariff_issues)
 
     _LOGGER.debug("Calling async_add_entities with %s entities", len(entities))
     async_add_entities(entities)

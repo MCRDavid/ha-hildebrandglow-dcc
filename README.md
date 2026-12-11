@@ -96,7 +96,7 @@ Once you've authenticated, the integration will automatically set up the followi
 
 The usage and cost sensors count from local midnight. They only show what has reached the DCC so far, which is often several hours behind; use the [hourly statistics](#hourly-statistics-energy-dashboard) for accurate history.
 
-Cost (Today) is worked out as the cost of today's half-hourly usage plus the standing charge from your tariff, added once per day. Before 1.5.0 it used Glow's daily totals, but those days run from midnight UTC, so during British Summer Time each local day spanned two of them and the standing charge was counted twice. If your meter has no tariff data in Glow, Cost (Today) shows the usage cost only and a warning is logged once.
+Cost (Today) is worked out as the cost of today's half-hourly usage plus the standing charge from your tariff, added once per day. Before 1.5.0 it used Glow's daily totals, but those days run from midnight UTC, so during British Summer Time each local day spanned two of them and the standing charge was counted twice. If your meter has no tariff data in Glow, Cost (Today) shows the usage cost only and Home Assistant shows a repair (see [No tariff in the Bright app](#no-tariff-in-the-bright-app)).
 
 *The standing charge and rate sensors are disabled by default as they are less commonly used. Before enabling them, check that the Bright app shows your tariff. If Glow has no tariff for the meter, or sends one without a rate or standing charge, these sensors show as unavailable.
 
@@ -197,6 +197,18 @@ This integration reads the same data as the Bright app, from Hildebrand's free G
 - The [hourly statistics](#hourly-statistics-energy-dashboard) fill these hours in as they arrive, so the Energy dashboard catches up even when the "today" sensors lag.
 
 If none of these fit, turn on debug logging (below) and open an issue with the log.
+
+### No tariff in the Bright app
+
+If Glow has no tariff for a meter, Home Assistant shows a repair under **Settings > System > Repairs** saying so. Usage readings and the hourly statistics are not affected. Until a tariff appears:
+
+- Rate and Standing charge show as unavailable.
+- Cost (Today) has no standing charge; its `standing_charge` attribute is empty.
+- Glow's own cost figures depend on a tariff, so check them against your bill before relying on them.
+
+To fix it, add your tariff in the Bright app. If the app does not save it, contact Hildebrand support, who can check the tariff on your account. The repair clears by itself the next time the integration reads a tariff (every 60 minutes by default, see the tariff refresh setting).
+
+If you get costs some other way, for example from your supplier's own integration, you can ignore the repair: choose **Ignore** on it and the integration carries on as before.
 
 ## Debugging
 

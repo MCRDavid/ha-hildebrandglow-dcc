@@ -13,7 +13,9 @@ import pytest
 import requests
 
 from custom_components.hildebrandglow_dcc import sensor
+from custom_components.hildebrandglow_dcc.const import DOMAIN
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 ERRORS = [
@@ -124,25 +126,40 @@ async def test_tariff_errors(hass: HomeAssistant, error) -> None:
         await coordinator._async_update_data()  # pylint: disable=protected-access
 
 
-async def test_meter_without_tariff_fails_update(hass: HomeAssistant) -> None:
-    """A meter with no tariff at all leaves the tariff sensors unavailable."""
-    resource = Resource(tariff=UnboundLocalError("tariff"))
+async def test_meter_without_tariff_is_not_a_failure(hass: HomeAssistant) -> None:
+    """A meter with no tariff is a normal state: no data, no failed update."""
+    resource = Resource(tariff=UnboundLocalError("t"))  # empty tariff list
     resource.id = "no-tariff-meter-2"
     coordinator = sensor.TariffCoordinator(hass, resource, 60)
-    with pytest.raises(UpdateFailed, match="No tariff data"):
-        await coordinator._async_update_data()  # pylint: disable=protected-access
+    assert (
+        await coordinator._async_update_data() is None
+    )  # pylint: disable=protected-access
+    assert sensor.tariff_value(None, "rate") is None
 
 
-async def test_missing_tariff_warns_once(
+async def test_missing_tariff_raises_repair_issue(
     hass: HomeAssistant, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """pyglowmarkt's UnboundLocalError for a meter without a tariff warns once."""
+    """No tariff raises one repair issue and one log line, cleared once a tariff arrives."""
     resource = Resource(tariff=UnboundLocalError("tariff"))
     resource.id = "no-tariff-meter"
-    sensor._NO_TARIFF_WARNED.discard(resource.id)  # pylint: disable=protected-access
+    issue_id = sensor.missing_tariff_issue_id(resource)
+    registry = ir.async_get(hass)
+
     assert await sensor.tariff_data(hass, resource) is None
     assert await sensor.tariff_data(hass, resource) is None
-    assert caplog.text.count("No tariff data found") == 1
+    assert caplog.text.count("Glowmarkt has no tariff") == 1
+    assert "Traceback" not in caplog.text
+    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    assert issue.translation_key == "missing_tariff"
+    assert issue.translation_placeholders == {"supply": "electricity"}
+    assert issue.severity is ir.IssueSeverity.WARNING
+    assert not issue.is_fixable
+
+    resource.behaviour["tariff"] = SimpleNamespace(name="Flat")  # a tariff is set
+    assert await sensor.tariff_data(hass, resource) is not None
+    assert registry.async_get_issue(DOMAIN, issue_id) is None
 
 
 @pytest.mark.parametrize("error", ERRORS)
