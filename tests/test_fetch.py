@@ -95,7 +95,7 @@ async def test_chunks_and_params(hass: HomeAssistant, sleeps):
         ("2026-11-11T00:00:00", "2026-11-20T23:30:00"),
         ("2026-11-21T00:00:00", "2026-11-25T23:30:00"),
     ]
-    assert all(p["period"] == "PT1H" and p["offset"] == 0 for p in params)
+    assert all(p["period"] == "PT30M" and p["offset"] == 0 for p in params)
     assert all(p["nulls"] == 1 and p["function"] == "sum" for p in params)
     assert client.session.calls[0]["url"].endswith("resource/res-1/readings")
     assert client.session.calls[0]["headers"]["token"] == "old-token"

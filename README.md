@@ -17,7 +17,7 @@ The idea is that this new Repo will be a place where the community of users can 
 
 Note: in order to create debugging information as the integration is setup, then you need to configure the logger (for debug) as defined below - ie BEFORE, you 'Add Integration'.
 Please Note: in this version of the Integration, the devices and sensors are defined once the integration is setup (the part where you have added the integration, and then entered your Glow username and Password).  
-The sensors will immediately appear as 'unavailable' for about five seconds whilst the Glow API is polled for your first set of data - the next poll is set at 15 minutes, and 60 minutes for the tariff data (see below on Integration Settings).
+The sensors will immediately appear as 'unavailable' for about five seconds whilst the Glow API is polled for your first set of data - the next poll is set at 30 minutes, and 60 minutes for the tariff data (see below on Integration Settings).
 
 
 ## Installation
@@ -64,6 +64,18 @@ Then, add the integration:
 
 Once added, the integration will attempt to setup by taking your BRIGHT credentials, populating the device(s) and creating the sensors based upon what is configured in your account by Glow.
 
+Each Bright account can be added once. Adding the same email address again is refused, as a second copy would double the requests to Glowmarkt and the imported statistics.
+
+### Changing your Bright password
+
+If you change your Bright password, or Glowmarkt stops accepting the saved one, Home Assistant shows a **Reconfigure** prompt for Hildebrand Glow (DCC) under Settings > Devices & services. Enter the new password there; the integration reloads and carries on with the same sensors and history. There is no need to delete and re-add it.
+
+## Removing the integration
+
+1. Go to Settings > Devices & services, open **Hildebrand Glow (DCC)**, choose the three dots menu on the account entry and **Delete**. This removes its devices and sensors.
+2. If you installed it through HACS, open HACS, find *Hildebrand Glow (DCC)*, choose **Remove**, then restart Home Assistant. For a manual install, delete `custom_components/hildebrandglow_dcc` and restart.
+3. The imported hourly statistics (`hildebrandglow_dcc:...`) stay in the recorder, so past Energy dashboard data is kept after removal. Take them out of the Energy dashboard settings if you no longer want them shown.
+
 ## Upgrading
 
 Let HACS download the new version and restart Home Assistant. Settings and sensors are carried over, so there is normally no need to delete and re-add the integration. Only do that if the integration reports errors after the restart: delete the 'Hildebrand Glow (DCC)' hub from Settings > Devices & services, restart, then add the integration again.
@@ -88,9 +100,9 @@ Once you've authenticated, the integration will automatically set up the followi
 
 The usage and cost sensors count from local midnight. They only show what has reached the DCC so far, which is often several hours behind; use the [hourly statistics](#hourly-statistics-energy-dashboard) for accurate history.
 
-Cost (Today) is worked out as the cost of today's half-hourly usage plus the standing charge from your tariff, added once per day. Before 1.5.0 it used Glow's daily totals, but those days run from midnight UTC, so during British Summer Time each local day spanned two of them and the standing charge was counted twice. If your meter has no tariff data in Glow, Cost (Today) shows the usage cost only and a warning is logged once.
+Cost (Today) is worked out as the cost of today's half-hourly usage plus the standing charge from your tariff, added once per day. Before 1.5.0 it used Glow's daily totals, but those days run from midnight UTC, so during British Summer Time each local day spanned two of them and the standing charge was counted twice. If your meter has no tariff data in Glow, Cost (Today) shows the usage cost only and Home Assistant shows a repair (see [No tariff in the Bright app](#no-tariff-in-the-bright-app)).
 
-*The standing charge and rate sensors are disabled by default as they are less commonly used. Before enabling them, ensure the data is visible in the Bright app, or the Integration will cause errors.
+*The standing charge and rate sensors are disabled by default as they are less commonly used. Before enabling them, check that the Bright app shows your tariff. If Glow has no tariff for the meter, or sends one without a rate or standing charge, these sensors show as unavailable.
 
 ### Export (solar and battery)
 
@@ -98,6 +110,8 @@ If your Glow account has export data for your electricity meter (check the Brigh
 
 - Export (Today) - Electricity exported to the grid today (kWh)
 - Reactive import (Today) and Reactive export (Today)* - Reactive energy (kvarh), disabled by default
+
+Some meters that export report usage net of export, so a half-hour of usage can arrive below zero until Hildebrand's overnight processing replaces it with zero. The integration counts those half-hours as zero straight away, so Usage (today), the lifetime sensors and the hourly statistics never go down. Cost is left as reported, since a half-hour can genuinely cost less than nothing on tariffs such as Octopus Agile.
 
 ### Lifetime sensors
 
@@ -114,9 +128,9 @@ If the data being shown is wrong, check the Bright app first. If it is also wron
 
 ## Integration Settings
 
-Once the integration is running, there is an options (settings 'cog') next to the 'Hildebrand Glow (DCC)' Hub - this lets you change the frequency at which the integration pulls the data.  Values less than five minutes are not allowed.
-- Daily usage and cost refresh (default 15 minutes): the usage data from your meter (ie readings), which is updated at most every 30 minutes on the DCC. Also sets how often the lifetime sensors refresh.
-- Tariff refresh (default 60 minutes): the daily standing charge and rate. Unless you are on a complex tariff, this will be mainly static for days. Also used to add the standing charge to Cost (today).
+Once the integration is running, there is an options (settings 'cog') next to the 'Hildebrand Glow (DCC)' Hub - this lets you change the frequency at which the integration pulls the data.  The daily refresh can't be set below 15 minutes, nor the tariff refresh below 30. Hildebrand raised concerns about the five minute polling early versions allowed, and the data doesn't change that often. If an older install was set lower, the integration uses the minimum and logs a warning until you change the setting.
+- Daily usage and cost refresh (default 30 minutes, minimum 15): the usage data from your meter (ie readings), which is updated at most every 30 minutes on the DCC, and usually only once a day. Also sets how often the lifetime sensors refresh. Earlier installs keep the value they were set up with (15 minutes for most); change it here if you want the lighter default.
+- Tariff refresh (default 60 minutes, minimum 30): the daily standing charge and rate. Unless you are on a complex tariff, this will be mainly static for days. Also used to add the standing charge to Cost (today).
 - Hourly statistics refresh (default 60 minutes, minimum 15): how often the hourly statistics are updated.
 - Hourly statistics lookback (default 72 hours, 24 to 240): how far back each refresh re-reads. Readings that reach the DCC later than this are not picked up.
 - Hourly statistics backfill (default 30 days, up to 400): how much history to import the first time. If you raise it later, the extra days are imported on the next refresh. The DCC keeps about 13 months.
@@ -130,8 +144,9 @@ Hildebrand does not publish a rate limit for the Glowmarkt API, so the integrati
 - It asks Glow to fetch missing readings from the DCC (a "catch-up") at most once every 30 minutes per meter resource, as Hildebrand recommends, however short the refresh interval.
 - Each request stays within the documented maximum range (10 days of half-hourly data, 31 days of hourly data). The hourly statistics request at most 10 days at a time, pausing one second between requests and backing off on errors or HTTP 429.
 - Glow sign-in tokens expire after 7 days, so the integration signs in again once a day.
+- The "(today)" and "(cumulative rolling)" sensors for a meter share one half-hourly readings request per refresh, rather than each reading today's data separately.
 
-With the default settings, one electricity and one gas meter with cost data make about 38 requests an hour (about 910 a day). An export meter adds about 11 an hour. The Rate and Standing charge sensors add nothing extra, as they share the tariff refresh Cost (today) uses. The reactive energy sensors about 6 an hour each. The first hourly statistics import makes 3 or 4 requests per statistic for the default 30 day backfill.
+With the default settings, one electricity and one gas meter with cost data make about 22 requests an hour (about 530 a day). An export meter adds about 5 an hour. The Rate and Standing charge sensors add nothing extra, as they share the tariff refresh Cost (today) uses. The reactive energy sensors add about 4 an hour each. With the older 15 minute daily refresh it is about 30 an hour. The first hourly statistics import makes 3 or 4 requests per statistic for the default 30 day backfill.
 
 ## Hourly statistics (Energy dashboard)
 
@@ -163,6 +178,41 @@ They are named after the meter, e.g. "Smart electricity meter usage" and "Smart 
 The newest hours appear a few hours late, as the data reaches the DCC. Hours without data yet are left blank rather than shown as zero.
 
 The Usage (today) and Cost (today) sensors are still there for display. They are not recommended for the Energy dashboard.
+
+## Troubleshooting
+
+This integration reads the same data as the Bright app, from Hildebrand's free Glowmarkt API. Most problems start there rather than in Home Assistant, so before opening an issue, work through these checks.
+
+**The sensors are unavailable and the log says "Glowmarkt did not return ...".** Glowmarkt answered with an error or not at all. The message is logged once, the sensors show as unavailable, and a second message is logged when Glowmarkt recovers. This usually clears by itself. If it lasts, check whether the Bright app shows your data. Hildebrand has no status page; outages are announced on the [Glowmarkt forum](https://forum.glowmarkt.com).
+
+**The Bright app shows nothing either.** The problem is with your Glow or Bright account or your meter's data, not this integration. Contact Hildebrand support through the Bright app or the forum.
+
+**Sign-in fails, or Home Assistant asks you to sign in again.**
+- Open the Bright app and accept any new terms. Users and the previous maintainer report that Bright asks for this again from time to time (roughly yearly), and the API rejects the account until you do.
+- Reset your password on the Glowmarkt website and check that you can sign in there, then use the new password in Home Assistant. One user found a long password was rejected and a shorter one worked.
+
+**Sensors appear for an old address, or for meters you no longer have.** The integration sets up every meter on the Glow account. Ask Hildebrand support to remove the old installation from your account.
+
+**The rate or standing charge is wrong after a supplier switch or a price change.** Tariffs come from your supplier through the DCC, not from this integration or from Hildebrand. They can take a while to appear after a change, and some suppliers never send them.
+
+**Today's figures look low or late.**
+- Electricity readings often reach the DCC several hours late. Gas is usually later, and a gas reading can still change up to about eight hours after it first appears.
+- Export readings are typically six hours or more behind.
+- The [hourly statistics](#hourly-statistics-energy-dashboard) fill these hours in as they arrive, so the Energy dashboard catches up even when the "today" sensors lag.
+
+If none of these fit, turn on debug logging (below) and open an issue with the log.
+
+### No tariff in the Bright app
+
+If Glow has no tariff for a meter, Home Assistant shows a repair under **Settings > System > Repairs** saying so. Usage readings and the hourly statistics are not affected. Until a tariff appears:
+
+- Rate and Standing charge show as unavailable.
+- Cost (Today) has no standing charge; its `standing_charge` attribute is empty.
+- Glow's own cost figures depend on a tariff, so check them against your bill before relying on them.
+
+To fix it, add your tariff in the Bright app. If the app does not save it, contact Hildebrand support, who can check the tariff on your account. The repair clears by itself the next time the integration reads a tariff (every 60 minutes by default, see the tariff refresh setting).
+
+If you get costs some other way, for example from your supplier's own integration, you can ignore the repair: choose **Ignore** on it and the integration carries on as before.
 
 ## Debugging
 
@@ -197,7 +247,7 @@ This will install `black`, `homeassistant`, `isort`, `pyglowmarkt`, `pylint` and
 pytest
 ```
 
-The tests cover building hourly statistics (late data, gaps, clock changes, pence to pounds), the importer against a real recorder (backfill, restarts, failed polls), Glowmarkt retries and back-off, catch-up throttling and token renewal, export and lifetime sensors, HandyHat migration, and setting up the integration with a fake client.
+The tests cover building hourly statistics (late data, gaps, clock changes, pence to pounds), the importer against a real recorder (backfill, restarts, failed polls), Glowmarkt retries and back-off, catch-up throttling and token renewal, export and lifetime sensors, negative half-hours on export meters, HandyHat migration, the config, options and reauth flows (including sign-in errors and duplicate accounts), and setting up the integration with a fake client. They run on every pull request.
 
 ### Code Style
 

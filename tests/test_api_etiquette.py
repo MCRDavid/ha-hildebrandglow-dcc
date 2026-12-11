@@ -53,3 +53,17 @@ async def test_token_renewal(hass: HomeAssistant):
     client.authenticate = fail
     await async_refresh_token(hass, client)
     assert client.token == "fresh"
+
+
+async def test_catchup_every_poll_at_30_minutes(hass: HomeAssistant):
+    """A 30 minute refresh that fires a moment early still catches up each time."""
+    resource = CountingResource()
+    coordinator = sensor.DataCoordinator(hass, resource, 30)
+    start = dt_util.utcnow()
+    for poll in range(5):
+        # HA rounds the next refresh time down to the second, so each poll can
+        # come up to a second short of 30 minutes after the last.
+        when = start + poll * timedelta(minutes=30, seconds=-1)
+        with patch.object(sensor.dt_util, "utcnow", return_value=when):
+            await coordinator._async_update_data()  # pylint: disable=protected-access
+    assert resource.catchups == 5

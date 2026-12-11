@@ -5,13 +5,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import logging
 from typing import Any
 
-import requests
-from requests.exceptions import ConnectionError, HTTPError, Timeout
+from requests.exceptions import RequestException
 
 from homeassistant.components.sensor import (
     RestoreSensor,
@@ -19,9 +18,9 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy, UnitOfReactiveEnergy
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.restore_state import ExtraStoredData
@@ -39,8 +38,10 @@ from .const import (
     CONF_STATISTICS_INTERVAL,
     CONF_TARIFF_INTERVAL,
     DEFAULT_BACKFILL_DAYS,
+    DEFAULT_DAILY_INTERVAL,
     DEFAULT_LOOKBACK_HOURS,
     DEFAULT_STATISTICS_INTERVAL,
+    DEFAULT_TARIFF_INTERVAL,
     DOMAIN,
     ELEC_CONSUMPTION_CLASSIFIER,
     ELEC_EXPORT_CLASSIFIER,
@@ -49,9 +50,18 @@ from .const import (
     GAS_CONSUMPTION_CLASSIFIER,
     LIFETIME_MAX_CATCHUP_DAYS,
 )
-from .hourly_statistics import STATISTICS_CLASSIFIERS, HourlyStatisticsImporter
+from .data import GlowConfigEntry
+from .hourly_statistics import (
+    STATISTICS_CLASSIFIERS,
+    HourlyStatisticsImporter,
+    usage_reading,
+)
 
 _LOGGER = logging.getLogger(__name__)
+
+# Sensors only read coordinator data, which the coordinators already fetch one
+# request at a time, so entity updates need no limit.
+PARALLEL_UPDATES = 0
 
 # Delay before the first hourly statistics import, so it doesn't run at the same
 # time as the first daily and tariff refreshes.
@@ -61,30 +71,107 @@ STATISTICS_FIRST_RUN_DELAY = 60
 # minutes per resource, as 30 minutes is the finest granularity of DCC data.
 # Readings can still be polled more often; only the catch-up is throttled.
 CATCHUP_MIN_INTERVAL = timedelta(minutes=30)
+# Coordinator timers can fire a moment early (HA rounds the next refresh time
+# down to the second), so a 30 minute refresh must not miss every other
+# catch-up by a fraction of a second.
+CATCHUP_TOLERANCE = timedelta(seconds=30)
 
-# Meters already warned about having no tariff, so the warning isn't repeated
-# every hour now that Cost (today) reads the tariff for the standing charge.
-_NO_TARIFF_WARNED: set[str] = set()
+# Where the README explains what to do when a meter has no tariff.
+MISSING_TARIFF_URL = (
+    "https://github.com/jonandel/ha-hildebrandglow-dcc#no-tariff-in-the-bright-app"
+)
+
+# Where Hildebrand announces Glowmarkt outages. They have no status page.
+GLOWMARKT_FORUM = "https://forum.glowmarkt.com"
+
+
+def is_glowmarkt_failure(ex: BaseException) -> bool:
+    """Return whether an error came from Glowmarkt or the network, not from us.
+
+    pyglowmarkt raises a bare RuntimeError("Request failed") for any reply
+    other than 200, and lets requests' Timeout and ConnectionError through.
+    """
+    if isinstance(ex, RequestException):
+        return True
+    return isinstance(ex, RuntimeError) and str(ex) == "Request failed"
+
+
+def glowmarkt_update_failed(ex: BaseException, what: str, resource) -> UpdateFailed:
+    """Describe a Glowmarkt failure as a one-line UpdateFailed.
+
+    The coordinator logs it once, without a traceback, marks the sensors
+    unavailable and logs again when Glowmarkt recovers.
+    """
+    return UpdateFailed(
+        f"Glowmarkt did not return {what} for {resource.classifier} ({ex}). "
+        "This is usually a problem at Glowmarkt and clears by itself. If the "
+        "Bright app has no data either, see the Glowmarkt forum for outages: "
+        f"{GLOWMARKT_FORUM}"
+    )
+
+
+def tariff_value(tariff, name: str) -> float | None:
+    """Return a tariff value (rate or standing_charge) in pounds, if Glowmarkt sent it.
+
+    Glowmarkt sometimes sends a tariff without a rate or standing charge
+    (upstream issue #60), so a missing or empty value is None, not an error.
+    """
+    try:
+        pence = float(getattr(tariff.current_rates, name).value)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return pence / 100
 
 
 @dataclass
 class DailyTotal:
-    """Today's usage or cost so far, and the local midnight it is counted from."""
+    """Today's usage or cost so far, and the local midnight it is counted from.
+
+    ``days`` holds per local day totals when the coordinator also feeds a
+    lifetime sensor (see ``DataCoordinator.track_days``), and is empty otherwise.
+    """
 
     value: float
     start: datetime
+    days: dict[date, float] = field(default_factory=dict)
+
+
+# Resources with a lifetime (cumulative rolling) sensor. Their daily
+# coordinator also reads per-day totals for it.
+LIFETIME_CLASSIFIERS = (
+    ELEC_CONSUMPTION_CLASSIFIER,
+    GAS_CONSUMPTION_CLASSIFIER,
+    ELEC_EXPORT_CLASSIFIER,
+)
 
 
 # --- COORDINATOR CLASSES ---
 
 
 class DataCoordinator(DataUpdateCoordinator):
-    """Data update coordinator for daily usage and cost sensors."""
+    """Data update coordinator for one resource's half-hourly readings.
 
-    def __init__(self, hass: HomeAssistant, glowmarkt_resource, daily_interval):
+    Feeds the "(today)" sensors and, for resources that have one, the lifetime
+    sensor, so each refresh makes a single readings request per resource.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        glowmarkt_resource,
+        daily_interval,
+        track_days: bool = False,
+    ):
         """Initialize daily data coordinator."""
         self.resource = glowmarkt_resource
         self._last_catchup: datetime | None = None
+        # True when a lifetime sensor uses this coordinator: each refresh then
+        # reads from `since` (at least yesterday) instead of local midnight and
+        # also returns per-day totals.
+        self.track_days = track_days
+        # The first day the lifetime sensor still needs. Set by the sensor once
+        # it has restored its state; None means "from yesterday".
+        self.since: date | None = None
         super().__init__(
             hass,
             _LOGGER,
@@ -97,11 +184,27 @@ class DataCoordinator(DataUpdateCoordinator):
         now = dt_util.utcnow()
         if (
             self._last_catchup is not None
-            and now - self._last_catchup < CATCHUP_MIN_INTERVAL
+            and now - self._last_catchup < CATCHUP_MIN_INTERVAL - CATCHUP_TOLERANCE
         ):
             return False
         self._last_catchup = now
         return True
+
+    def _first_day(self) -> date:
+        """Return the first local day to read for the lifetime sensor.
+
+        Yesterday is always read, so readings which reach the DCC late are
+        still counted once they arrive. After downtime it reaches back to
+        `since`, but never more than LIFETIME_MAX_CATCHUP_DAYS.
+        """
+        today = dt_util.now().date()
+        start = today - timedelta(days=1)
+        if self.since is not None:
+            start = max(
+                min(self.since, start),
+                today - timedelta(days=LIFETIME_MAX_CATCHUP_DAYS),
+            )
+        return start
 
     async def _async_update_data(self):
         """Fetch data from daily usage API endpoint."""
@@ -109,25 +212,18 @@ class DataCoordinator(DataUpdateCoordinator):
             "DataCoordinator updating for resource %s", self.resource.classifier
         )
         try:
-            value = await daily_data(
-                self.hass, self.resource, catchup=self._catchup_due()
+            # None (no readings yet today) keeps the previous state.
+            return await daily_data(
+                self.hass,
+                self.resource,
+                catchup=self._catchup_due(),
+                since=self._first_day() if self.track_days else None,
             )
-            # If value is None, do not raise an exception,
-            # which allows the coordinator to keep its previous state.
-            if value is None:
-                return None
-            return value
-        except HTTPError as ex:
-            raise UpdateFailed(
-                f"HTTP Error fetching daily data: {ex}, Status Code: {ex.response.status_code}"
-            ) from ex
-        except Timeout as ex:
-            raise UpdateFailed(f"Timeout fetching daily data: {ex}") from ex
-        except ConnectionError as ex:
-            raise UpdateFailed(f"Connection error fetching daily data: {ex}") from ex
         except Exception as ex:
-            _LOGGER.exception("Unexpected exception fetching daily data: %s", ex)
-            raise UpdateFailed(f"Unknown error fetching daily data: {ex}") from ex
+            if is_glowmarkt_failure(ex):
+                raise glowmarkt_update_failed(ex, "readings", self.resource) from ex
+            # Anything else is a bug here: the coordinator logs the traceback.
+            raise
 
 
 class TariffCoordinator(DataUpdateCoordinator):
@@ -144,80 +240,22 @@ class TariffCoordinator(DataUpdateCoordinator):
         self.resource = resource
 
     async def _async_update_data(self):
-        """Fetch data from tariff API endpoint."""
+        """Fetch the tariff, or None when Glowmarkt has no tariff for the meter.
+
+        A meter without a tariff is a normal state, not a failed update: the
+        Rate and Standing charge sensors are unavailable and Cost (today) has
+        no standing charge, while a repair issue tells the user how to add
+        one. Only Glowmarkt or network failures fail the update.
+        """
         _LOGGER.debug(
             "TariffCoordinator updating for resource %s", self.resource.classifier
         )
         try:
-            tariff = await tariff_data(self.hass, self.resource)
-            if tariff is None:
-                # If tariff_data returns None, it means no data was successfully fetched.
-                # Raise UpdateFailed to mark coordinator unavailable and propagate to sensors.
-                raise UpdateFailed(
-                    f"No tariff data received for {self.resource.classifier}"
-                )
-            return tariff
-        except HTTPError as ex:
-            _LOGGER.error(
-                "HTTP Error fetching tariff data for %s: %s, Status Code: %s",
-                self.resource.classifier,
-                ex,
-                ex.response.status_code,
-            )
-            raise UpdateFailed(f"Failed to fetch tariff data: {ex}") from ex
+            return await tariff_data(self.hass, self.resource)
         except Exception as ex:
-            _LOGGER.exception(
-                "Error fetching tariff data for %s: %s", self.resource.classifier, ex
-            )
-            raise UpdateFailed(f"Failed to fetch tariff data: {ex}") from ex
-
-
-class LifetimeCoordinator(DataUpdateCoordinator):
-    """Data update coordinator for the lifetime (cumulative) sensors.
-
-    Returns a dict of local date -> kWh total for every day from `since` up to
-    today. Yesterday is always included so that readings which reach the DCC
-    late are still counted once they arrive.
-    """
-
-    def __init__(self, hass: HomeAssistant, resource, daily_interval) -> None:
-        """Initialize lifetime coordinator."""
-        super().__init__(
-            hass,
-            _LOGGER,
-            name=f"Lifetime Data {resource.classifier}",
-            update_interval=timedelta(minutes=daily_interval),
-        )
-        self.resource = resource
-        # The first day still to be fetched. Set by the lifetime sensor once
-        # it has restored its state; None means "from yesterday".
-        self.since: date | None = None
-
-    async def _async_update_data(self) -> dict[date, float]:
-        """Fetch per-day totals from the readings API endpoint."""
-        _LOGGER.debug(
-            "LifetimeCoordinator updating for resource %s", self.resource.classifier
-        )
-        today = dt_util.now().date()
-        start = today - timedelta(days=1)
-        if self.since is not None:
-            start = max(
-                min(self.since, start),
-                today - timedelta(days=LIFETIME_MAX_CATCHUP_DAYS),
-            )
-        try:
-            return await lifetime_data(self.hass, self.resource, start)
-        except HTTPError as ex:
-            raise UpdateFailed(
-                f"HTTP Error fetching lifetime data: {ex}, Status Code: {ex.response.status_code}"
-            ) from ex
-        except Timeout as ex:
-            raise UpdateFailed(f"Timeout fetching lifetime data: {ex}") from ex
-        except ConnectionError as ex:
-            raise UpdateFailed(f"Connection error fetching lifetime data: {ex}") from ex
-        except Exception as ex:
-            _LOGGER.exception("Unexpected exception fetching lifetime data: %s", ex)
-            raise UpdateFailed(f"Unknown error fetching lifetime data: {ex}") from ex
+            if is_glowmarkt_failure(ex):
+                raise glowmarkt_update_failed(ex, "the tariff", self.resource) from ex
+            raise
 
 
 # --- HELPER FUNCTIONS ---
@@ -244,12 +282,15 @@ def device_name(resource, virtual_entity) -> str:
 
 
 async def daily_data(
-    hass: HomeAssistant, resource, catchup: bool = True
+    hass: HomeAssistant, resource, catchup: bool = True, since: date | None = None
 ) -> DailyTotal | None:
     """Get the total for today (local time) so far from the API.
 
     ``catchup`` asks Glowmarkt to pull any missing readings from the DCC
     first. Callers throttle it to CATCHUP_MIN_INTERVAL.
+
+    With ``since`` the same request reads from that local day instead of
+    today, and the result also carries per-day totals for the lifetime sensor.
     """
     _LOGGER.debug("Fetching today's data")
     now = dt_util.now()
@@ -261,146 +302,135 @@ async def daily_data(
                 "Successful GET to https://api.glowmarkt.com/api/v0-1/resource/%s/catchup",
                 resource.id,
             )
-        except HTTPError as ex:
-            _LOGGER.error(
-                "HTTP Error: %s, Status Code: %s", ex, ex.response.status_code
-            )
-        except Timeout as ex:
-            _LOGGER.error("Timeout: %s", ex)
-        except ConnectionError as ex:
-            _LOGGER.error("Cannot connect: %s", ex)
         except Exception as ex:  # pylint: disable=broad-except
-            _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
+            # The catch-up is optional: the readings below still show what
+            # Glowmarkt has, and if Glowmarkt is down that request reports it.
+            if is_glowmarkt_failure(ex):
+                _LOGGER.debug("Catch-up for %s failed: %s", resource.classifier, ex)
+            else:
+                _LOGGER.exception(
+                    "Unexpected error asking Glowmarkt to catch up %s",
+                    resource.classifier,
+                )
     # pyglowmarkt converts aware datetimes to UTC and always queries with offset=0.
     # Local midnight is used directly: deriving it from the UTC date gave
     # yesterday's midnight between 00:00 and 01:00 during BST.
-    t_from = dt_util.start_of_local_day(now)
+    today_start = dt_util.start_of_local_day(now)
+    t_from = today_start if since is None else dt_util.start_of_local_day(since)
     t_to = now.replace(second=0, microsecond=0)
 
-    try:
-        _LOGGER.debug(
-            "Get readings from %s to %s for %s when now= %s",
-            t_from,
-            t_to,
-            resource.classifier,
-            now,
-        )
-        # Sum half-hourly readings rather than asking for a P1D total: P1D cost
-        # buckets include the daily standing charge once for every UTC day the
-        # range touches, so during BST "today" included two standing charges.
-        # Approach from PR #85 by jameshoweee.
+    _LOGGER.debug(
+        "Get readings from %s to %s for %s when now= %s",
+        t_from,
+        t_to,
+        resource.classifier,
+        now,
+    )
+    # Sum half-hourly readings rather than asking for a P1D total: P1D cost
+    # buckets include the daily standing charge once for every UTC day the
+    # range touches, so during BST "today" included two standing charges.
+    # Approach from PR #85 by jameshoweee.
+    if since is None:
         readings = await hass.async_add_executor_job(
             resource.get_readings, t_from, t_to, "PT30M", "sum"
         )
-        _LOGGER.debug("Successfully got daily usage for resource id %s", resource.id)
-        _LOGGER.debug(
-            "Readings for %s has %s entries", resource.classifier, len(readings)
+    else:
+        # nulls=True leaves out half hours with no data yet, rather than
+        # reporting them as zero.
+        readings = await hass.async_add_executor_job(
+            resource.get_readings, t_from, t_to, "PT30M", "sum", True
         )
-        if not readings:
-            _LOGGER.debug("nothing returned")
-            return None
-        total = sum(
-            reading[1].value
-            for reading in readings
-            if reading[1] is not None and reading[1].value is not None
+    _LOGGER.debug("Successfully got daily usage for resource id %s", resource.id)
+    _LOGGER.debug("Readings for %s has %s entries", resource.classifier, len(readings))
+    if not readings:
+        _LOGGER.debug("nothing returned")
+        return None
+    if since is not None:
+        days = _per_day_totals(readings, since, t_to.date())
+        _LOGGER.debug("Per-day totals for %s: %s", resource.classifier, days)
+        return DailyTotal(
+            value=days.get(today_start.date(), 0.0), start=today_start, days=days
         )
-        _LOGGER.debug(
-            "%s summed %d readings = %s", resource.classifier, len(readings), total
-        )
-        return DailyTotal(value=total, start=t_from)
-    except HTTPError as ex:
-        _LOGGER.error(
-            "HTTP Error fetching daily data: %s, Status Code: %s",
-            ex,
-            ex.response.status_code,
-        )
-        return None
-    except Timeout as ex:
-        _LOGGER.error("Timeout: %s", ex)
-        return None
-    except ConnectionError as ex:
-        _LOGGER.error("Cannot connect: %s", ex)
-        return None
-    except Exception as ex:
-        _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
-        return None
-
-
-async def lifetime_data(hass: HomeAssistant, resource, start: date) -> dict:
-    """Get per-day totals (local days) from `start` to now from the API.
-
-    Uses half-hourly readings so that each reading can be put in the right
-    local day, whatever the time zone or daylight saving offset.
-    """
-    t_from = dt_util.start_of_local_day(start)
-    t_to = dt_util.now().replace(second=0, microsecond=0)
+    # Energy half-hours are floored at zero one by one (see usage_reading);
+    # cost is summed as reported, since it can genuinely be negative.
+    clamp = usage_reading if not resource.classifier.endswith(".cost") else float
+    total = sum(
+        clamp(reading[1].value)
+        for reading in readings
+        if reading[1] is not None and reading[1].value is not None
+    )
     _LOGGER.debug(
-        "Get lifetime readings from %s to %s for %s", t_from, t_to, resource.classifier
+        "%s summed %d readings = %s", resource.classifier, len(readings), total
     )
-    readings = await hass.async_add_executor_job(
-        resource.get_readings, t_from, t_to, "PT30M", "sum", True
-    )
+    return DailyTotal(value=total, start=t_from)
+
+
+def _per_day_totals(readings, first: date, last: date) -> dict[date, float]:
+    """Sum half-hourly readings into local days, from `first` to `last`.
+
+    Each reading is put in its own local day, whatever the time zone or
+    daylight saving offset. Days with no readings yet count as zero.
+    """
     totals: dict[date, float] = {}
-    day = start
-    while day <= t_to.date():
+    day = first
+    while day <= last:
         totals[day] = 0.0
         day += timedelta(days=1)
-    for when, value in readings or []:
-        if value.value is None:
+    for when, value in readings:
+        if value is None or value.value is None:
             continue
         day = dt_util.as_local(when).date()
         if day in totals:
-            totals[day] += float(value.value)
-    _LOGGER.debug("Lifetime totals for %s: %s", resource.classifier, totals)
+            # Only energy resources have lifetime sensors, so always floored.
+            totals[day] += usage_reading(value.value)
     return totals
 
 
+def missing_tariff_issue_id(resource) -> str:
+    """Return the repair issue id for a meter without a tariff."""
+    return f"missing_tariff_{resource.id}"
+
+
 async def tariff_data(hass: HomeAssistant, resource):
-    """Get tariff data from the API."""
+    """Get the meter's tariff, or None if Glowmarkt has none for it.
+
+    With no tariff Glowmarkt answers with an empty data list, and pyglowmarkt
+    0.5.6 then raises UnboundLocalError at its final ``return t``. That means
+    no tariff is set in the Bright app, so a repair issue says so until a
+    tariff appears. Any other error from parsing is left to the coordinator,
+    so a changed API response shows up as a bug rather than as no tariff.
+    """
+    issue_id = missing_tariff_issue_id(resource)
     try:
         tariff = await hass.async_add_executor_job(resource.get_tariff)
-        _LOGGER.debug(
-            "Successful GET to https://api.glowmarkt.com/api/v0-1/resource/%s/tariff",
-            resource.id,
-        )
-        return tariff
     except UnboundLocalError:
         supply = supply_type(resource)
-        if resource.id in _NO_TARIFF_WARNED:
-            _LOGGER.debug("Still no tariff data for %s meter", supply)
-            return None
-        _NO_TARIFF_WARNED.add(resource.id)
-        _LOGGER.warning(
-            "No tariff data found for %s meter (id: %s), so Cost (today) will not include the standing charge. If you don't see tariff data for this meter in the Bright app, please disable the associated rate and standing charge sensors",
-            supply,
-            resource.id,
+        if ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None:
+            _LOGGER.info(
+                "Glowmarkt has no tariff for the %s meter (id: %s). Rate "
+                "and Standing charge are unavailable and Cost (today) has no "
+                "standing charge until a tariff is set in the Bright app",
+                supply,
+                resource.id,
+            )
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            is_persistent=False,
+            learn_more_url=MISSING_TARIFF_URL,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="missing_tariff",
+            translation_placeholders={"supply": supply},
         )
         return None
-    except HTTPError as ex:
-        _LOGGER.error(
-            "HTTP Error fetching tariff data for %s: %s, Status Code: %s",
-            resource.classifier,
-            ex,
-            ex.response.status_code,
-        )
-        return None
-    except Timeout as ex:
-        _LOGGER.error(
-            "Timeout fetching tariff data for %s: %s", resource.classifier, ex
-        )
-        return None
-    except ConnectionError as ex:
-        _LOGGER.error(
-            "Connection error fetching tariff data for %s: %s", resource.classifier, ex
-        )
-        return None
-    except Exception as ex:
-        _LOGGER.exception(
-            "Unexpected exception fetching tariff data for %s: %s. Please open an issue",
-            resource.classifier,
-            ex,
-        )
-        return None
+    _LOGGER.debug(
+        "Successful GET to https://api.glowmarkt.com/api/v0-1/resource/%s/tariff",
+        resource.id,
+    )
+    ir.async_delete_issue(hass, DOMAIN, issue_id)
+    return tariff
 
 
 async def _delayed_first_refresh(coordinator: DataUpdateCoordinator, delay: int = 5):
@@ -532,13 +562,7 @@ class Cost(GlowDCCSensor):
         """Return today's standing charge in GBP, if the tariff is known."""
         if self.tariff_coordinator is None or not self.tariff_coordinator.data:
             return None
-        try:
-            pence = float(
-                self.tariff_coordinator.data.current_rates.standing_charge.value
-            )
-        except (AttributeError, TypeError, ValueError):
-            return None
-        return pence / 100
+        return tariff_value(self.tariff_coordinator.data, "standing_charge")
 
     @callback
     def _update_native_value(self, data: DailyTotal) -> None:
@@ -670,10 +694,10 @@ class LifetimeEnergy(GlowDCCSensor, RestoreSensor):
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
     _attr_suggested_display_precision = 2
 
-    def __init__(
-        self, coordinator: LifetimeCoordinator, resource, virtual_entity
-    ) -> None:
+    def __init__(self, coordinator: DataCoordinator, resource, virtual_entity) -> None:
         """Initialize the sensor."""
+        # Shares the resource's daily coordinator, created with track_days so
+        # it reads per-day totals too: one readings request per refresh.
         super().__init__(coordinator, resource, virtual_entity)
         self.meter = None
         if resource.classifier == ELEC_EXPORT_CLASSIFIER:
@@ -742,6 +766,14 @@ class LifetimeEnergy(GlowDCCSensor, RestoreSensor):
         self.coordinator.since = min(candidates) if candidates else None
 
     @callback
+    def _handle_coordinator_update(self) -> None:
+        """Take the per-day totals from the shared daily coordinator."""
+        data = self.coordinator.data
+        if data is not None and data.days:
+            self._update_native_value(data.days)
+        self.async_write_ha_state()
+
+    @callback
     def _update_native_value(self, data: dict[date, float]) -> None:
         """Fold the per-day totals from the coordinator into the running total."""
         if not data:
@@ -807,12 +839,14 @@ class Standing(CoordinatorEntity, SensorEntity):
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
-        if self.coordinator.data:
-            value = (
-                float(self.coordinator.data.current_rates.standing_charge.value) / 100
-            )
-            self._attr_native_value = round(value, 4)
-            self.async_write_ha_state()
+        value = tariff_value(self.coordinator.data, "standing_charge")
+        self._attr_native_value = None if value is None else round(value, 4)
+        self.async_write_ha_state()
+
+    @property
+    def available(self) -> bool:
+        """Unavailable when the meter has no tariff or it has no standing charge."""
+        return super().available and self._attr_native_value is not None
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -854,10 +888,14 @@ class Rate(CoordinatorEntity, SensorEntity):
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
-        if self.coordinator.data:
-            value = float(self.coordinator.data.current_rates.rate.value) / 100
-            self._attr_native_value = round(value, 4)
-            self.async_write_ha_state()
+        value = tariff_value(self.coordinator.data, "rate")
+        self._attr_native_value = None if value is None else round(value, 4)
+        self.async_write_ha_state()
+
+    @property
+    def available(self) -> bool:
+        """Unavailable when the meter has no tariff or it has no unit rate."""
+        return super().available and self._attr_native_value is not None
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -871,10 +909,10 @@ class Rate(CoordinatorEntity, SensorEntity):
 
 
 def _schedule_statistics_import(
-    hass: HomeAssistant, entry: ConfigEntry, importer: HourlyStatisticsImporter
+    hass: HomeAssistant, entry: GlowConfigEntry, importer: HourlyStatisticsImporter
 ) -> None:
     """Run the hourly statistics import shortly after setup, then periodically."""
-    interval = hass.data[DOMAIN][entry.entry_id].get(
+    interval = entry.runtime_data.options.get(
         CONF_STATISTICS_INTERVAL, DEFAULT_STATISTICS_INTERVAL
     )
 
@@ -902,7 +940,7 @@ def _schedule_statistics_import(
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: Callable
+    hass: HomeAssistant, entry: GlowConfigEntry, async_add_entities: Callable
 ) -> bool:
     """Set up the sensor platform."""
     _LOGGER.debug("Starting async_setup_entry in sensor platform.")
@@ -910,72 +948,21 @@ async def async_setup_entry(
     meters: dict = {}
     daily_coordinators: dict[str, DataCoordinator] = {}
     tariff_coordinators: dict[str, TariffCoordinator] = {}
-    lifetime_coordinators: dict[str, LifetimeCoordinator] = {}
 
-    glowmarkt = hass.data[DOMAIN][entry.entry_id]["client"]
+    glowmarkt = entry.runtime_data.client
+    options = entry.runtime_data.options
     # Get the daily and tariff intervals from the stored data, with a fallback default.
-    daily_interval = hass.data[DOMAIN][entry.entry_id].get(CONF_DAILY_INTERVAL, 15)
-    tariff_interval = hass.data[DOMAIN][entry.entry_id].get(CONF_TARIFF_INTERVAL, 60)
+    daily_interval = options.get(CONF_DAILY_INTERVAL, DEFAULT_DAILY_INTERVAL)
+    tariff_interval = options.get(CONF_TARIFF_INTERVAL, DEFAULT_TARIFF_INTERVAL)
     importer = HourlyStatisticsImporter(
         hass,
         glowmarkt,
-        lookback_hours=hass.data[DOMAIN][entry.entry_id].get(
-            CONF_LOOKBACK_HOURS, DEFAULT_LOOKBACK_HOURS
-        ),
-        backfill_days=hass.data[DOMAIN][entry.entry_id].get(
-            CONF_BACKFILL_DAYS, DEFAULT_BACKFILL_DAYS
-        ),
+        lookback_hours=options.get(CONF_LOOKBACK_HOURS, DEFAULT_LOOKBACK_HOURS),
+        backfill_days=options.get(CONF_BACKFILL_DAYS, DEFAULT_BACKFILL_DAYS),
     )
 
-    virtual_entities: dict = {}
-    try:
-        _LOGGER.debug("Fetching virtual entities from API...")
-        virtual_entities = await hass.async_add_executor_job(
-            glowmarkt.get_virtual_entities
-        )
-        _LOGGER.debug("Successful GET to %svirtualentity", glowmarkt.url)
-    except HTTPError as ex:
-        _LOGGER.error(
-            "HTTP Error fetching virtual entities: Status Code %s - %s",
-            ex.response.status_code,
-            ex,
-        )
-        return False
-    except (Timeout, ConnectionError) as ex:
-        _LOGGER.error("Failed to get virtual entities: %s", ex)
-        return False
-    except Exception as ex:
-        _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
-        return False
-
-    for virtual_entity in virtual_entities:
+    for virtual_entity, resources in entry.runtime_data.meters:
         _LOGGER.debug("Found virtual entity: %s", virtual_entity.name)
-        resources: dict = {}
-        try:
-            _LOGGER.debug(
-                "Fetching resources for virtual entity %s...", virtual_entity.name
-            )
-            resources = await hass.async_add_executor_job(virtual_entity.get_resources)
-            _LOGGER.debug(
-                "Successful GET to %svirtualentity/%s/resources",
-                glowmarkt.url,
-                virtual_entity.id,
-            )
-        except HTTPError as ex:
-            _LOGGER.error(
-                "HTTP Error fetching resources for %s: Status Code %s - %s",
-                virtual_entity.name,
-                ex.response.status_code,
-                ex,
-            )
-            continue
-        except (Timeout, ConnectionError) as ex:
-            _LOGGER.error("Failed to get resources: %s", ex)
-            continue
-        except Exception as ex:
-            _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
-            continue
-
         for resource in resources:
             _LOGGER.debug(
                 "Processing resource with classifier: %s", resource.classifier
@@ -993,7 +980,10 @@ async def async_setup_entry(
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
                 if coordinator_key not in daily_coordinators:
                     daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
+                        hass,
+                        resource,
+                        daily_interval,
+                        track_days=resource.classifier in LIFETIME_CLASSIFIERS,
                     )
                     # Schedule delayed first refresh instead of immediate call
                     hass.async_create_task(
@@ -1035,24 +1025,20 @@ async def async_setup_entry(
                 )
 
         for resource in resources:
-            if resource.classifier in [
-                ELEC_CONSUMPTION_CLASSIFIER,
-                GAS_CONSUMPTION_CLASSIFIER,
-                ELEC_EXPORT_CLASSIFIER,
-            ]:
+            if resource.classifier in LIFETIME_CLASSIFIERS:
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
-                if coordinator_key not in lifetime_coordinators:
-                    lifetime_coordinators[coordinator_key] = LifetimeCoordinator(
-                        hass, resource, daily_interval
+                if coordinator_key not in daily_coordinators:
+                    # Only export reaches here without one; it is the same
+                    # coordinator the Export (today) sensor uses below.
+                    daily_coordinators[coordinator_key] = DataCoordinator(
+                        hass, resource, daily_interval, track_days=True
                     )
                     hass.async_create_task(
-                        _delayed_first_refresh(
-                            lifetime_coordinators[coordinator_key], 10
-                        )
+                        _delayed_first_refresh(daily_coordinators[coordinator_key], 8)
                     )
 
                 lifetime_sensor = LifetimeEnergy(
-                    lifetime_coordinators[coordinator_key], resource, virtual_entity
+                    daily_coordinators[coordinator_key], resource, virtual_entity
                 )
                 lifetime_sensor.meter = meters.get(ELEC_CONSUMPTION_CLASSIFIER)
                 if resource.classifier == GAS_CONSUMPTION_CLASSIFIER:
@@ -1073,7 +1059,10 @@ async def async_setup_entry(
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
                 if coordinator_key not in daily_coordinators:
                     daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
+                        hass,
+                        resource,
+                        daily_interval,
+                        track_days=resource.classifier in LIFETIME_CLASSIFIERS,
                     )
                     hass.async_create_task(
                         _delayed_first_refresh(daily_coordinators[coordinator_key], 8)
@@ -1100,7 +1089,10 @@ async def async_setup_entry(
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
                 if coordinator_key not in daily_coordinators:
                     daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
+                        hass,
+                        resource,
+                        daily_interval,
+                        track_days=resource.classifier in LIFETIME_CLASSIFIERS,
                     )
                     # Schedule delayed first refresh instead of immediate call
                     hass.async_create_task(
@@ -1120,7 +1112,10 @@ async def async_setup_entry(
                 coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
                 if coordinator_key not in daily_coordinators:
                     daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
+                        hass,
+                        resource,
+                        daily_interval,
+                        track_days=resource.classifier in LIFETIME_CLASSIFIERS,
                     )
                     # Schedule delayed first refresh instead of immediate call
                     hass.async_create_task(
@@ -1136,6 +1131,16 @@ async def async_setup_entry(
                 )
                 entities.append(cost_sensor)
                 _LOGGER.debug("Added Electricity Cost sensor to list.")
+
+    @callback
+    def _delete_missing_tariff_issues() -> None:
+        """Remove this entry's missing tariff issues when it unloads."""
+        for coordinator in tariff_coordinators.values():
+            ir.async_delete_issue(
+                hass, DOMAIN, missing_tariff_issue_id(coordinator.resource)
+            )
+
+    entry.async_on_unload(_delete_missing_tariff_issues)
 
     _LOGGER.debug("Calling async_add_entities with %s entities", len(entities))
     async_add_entities(entities)

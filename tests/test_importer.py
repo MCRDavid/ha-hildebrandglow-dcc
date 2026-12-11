@@ -356,3 +356,25 @@ async def test_cost_rows_already_past_usage_keep_sums_consistent(london):
     sums = [rows[hour][1] for hour in sorted(rows)]
     assert sums == sorted(sums)  # never decreases
     assert sums[-1] == pytest.approx(0.25 * ((last_usage + H - start) // H + 1))
+
+
+async def test_negative_usage_hours_are_floored_but_cost_is_not(london):
+    """Net usage below zero never books a negative hour; negative cost stays."""
+    hass = london
+    usage, cost = FakeGlowmarkt(), FakeGlowmarkt(units="pence")
+    start = datetime(2026, 11, 11, tzinfo=UTC)
+    fill(usage, start, NOW.replace(minute=0))
+    fill(cost, start, NOW.replace(minute=0), 25.0)
+    negative = datetime(2026, 11, 12, 12, tzinfo=UTC)
+    usage.data[negative] = -0.8
+    cost.data[negative] = -4.0
+    importer, fetch = usage_and_cost(hass, {RESOURCE_ID: usage, COST_RESOURCE_ID: cost})
+    with patch.object(hourly_statistics, "async_fetch_hourly", fetch):
+        await importer.async_run(NOW)
+
+    rows = await stored(hass)
+    assert rows[negative][0] == 0.0
+    sums = [rows[hour][1] for hour in sorted(rows)]
+    assert sums == sorted(sums)
+    cost_rows = await stored(hass, SPLIT_COST_STAT_ID)
+    assert cost_rows[negative][0] == pytest.approx(-0.04)

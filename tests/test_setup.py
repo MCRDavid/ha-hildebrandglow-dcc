@@ -23,7 +23,7 @@ from custom_components.hildebrandglow_dcc.const import (
 from homeassistant.components.recorder.statistics import list_statistic_ids
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 H = timedelta(hours=1)
@@ -49,11 +49,12 @@ class FakeResource:
         return {}
 
     def get_readings(self, t_from, t_to, period, func="sum", nulls=False):
-        """Two half-hours of 0.5 (kWh or pence) each."""
+        """Two half-hours of 0.5 (kWh or pence) each, from local midnight today."""
         self.periods.append((t_from, period))
+        start = max(t_from, dt_util.start_of_local_day())
         return [
-            [t_from, SimpleNamespace(value=0.5)],
-            [t_from + timedelta(minutes=30), SimpleNamespace(value=0.5)],
+            [start, SimpleNamespace(value=0.5)],
+            [start + timedelta(minutes=30), SimpleNamespace(value=0.5)],
         ]
 
     def get_tariff(self):
@@ -149,9 +150,11 @@ async def test_daily_sensors_sum_half_hours_from_local_midnight(setup):
     assert cost.attributes["last_reset"] == midnight.isoformat()
     assert cost.attributes["state_class"] == "total"
 
-    # The lifetime sensor also fetches from yesterday; the daily fetch is the
-    # one that starts at local midnight.
-    assert (midnight, "PT30M") in resources[0].periods
+    # Usage shares its request with the lifetime sensor, so it reads from
+    # yesterday's local midnight, once per refresh. Cost reads from today.
+    yesterday = dt_util.start_of_local_day(midnight.date() - timedelta(days=1))
+    assert set(resources[0].periods) == {(yesterday, "PT30M")}
+    assert set(resources[1].periods) == {(midnight, "PT30M")}
 
 
 async def test_statistics_imported_after_setup(setup):
@@ -251,7 +254,7 @@ async def test_cost_without_tariff_is_usage_only(
     )
     entry.add_to_hass(hass)
     with (
-        patch("custom_components.hildebrandglow_dcc.BrightClient", return_value=client),
+        patch("custom_components.hildebrandglow_dcc.GlowClient", return_value=client),
         patch.object(sensor, "_delayed_first_refresh", immediate_refresh),
         patch.object(hourly_statistics, "async_fetch_hourly", no_fetch),
     ):
@@ -265,15 +268,18 @@ async def test_cost_without_tariff_is_usage_only(
     cost = hass.states.get(cost_id)
     assert cost.state == "0.01"
     assert cost.attributes["standing_charge"] is None
+    issue_id = f"missing_tariff_{CLASSIFIERS['electricity.consumption']}"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
     assert await hass.config_entries.async_unload(entry.entry_id)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
 
 
 async def test_options_reject_short_intervals(setup):
-    """Intervals under 5 minutes are refused with a translated error."""
+    """Intervals below the minimums are refused with a translated error."""
     hass, entry, _ = setup
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"daily_interval": 2, "tariff_interval": 60}
+        result["flow_id"], {"daily_interval": 5, "tariff_interval": 60}
     )
     assert result["type"] == "form"
-    assert result["errors"] == {"base": "interval_too_short"}
+    assert result["errors"] == {"daily_interval": "daily_interval_too_short"}
