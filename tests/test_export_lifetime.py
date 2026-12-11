@@ -404,9 +404,9 @@ async def test_export_gets_hourly_statistic(
     added = []
     original = HourlyStatisticsImporter.add_resource
 
-    def spy(self, resource, name):
+    def spy(self, resource, name, *args):
         added.append((resource.classifier, name))
-        return original(self, resource, name)
+        return original(self, resource, name, *args)
 
     with patch.object(HourlyStatisticsImporter, "add_resource", spy):
         await _setup(hass, freezer, _mock_client())

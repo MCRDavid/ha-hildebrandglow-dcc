@@ -131,10 +131,20 @@ async def test_meter_without_tariff_is_not_a_failure(hass: HomeAssistant) -> Non
     resource = Resource(tariff=UnboundLocalError("t"))  # empty tariff list
     resource.id = "no-tariff-meter-2"
     coordinator = sensor.TariffCoordinator(hass, resource, 60)
-    assert (
-        await coordinator._async_update_data() is None
-    )  # pylint: disable=protected-access
+    update = coordinator._async_update_data  # pylint: disable=protected-access
+    assert coordinator.has_tariff is None  # not known before the first read
+    assert await update() is None
+    assert coordinator.has_tariff is False
     assert sensor.tariff_value(None, "rate") is None
+
+    resource.behaviour["tariff"] = requests.ConnectionError("down")
+    with pytest.raises(UpdateFailed):
+        await update()
+    assert coordinator.has_tariff is False  # an outage changes nothing
+
+    resource.behaviour["tariff"] = SimpleNamespace(name="Flat")
+    await update()
+    assert coordinator.has_tariff is True
 
 
 async def test_missing_tariff_raises_repair_issue(

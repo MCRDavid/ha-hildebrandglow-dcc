@@ -222,10 +222,14 @@ async def test_unload(setup):
     assert entry.state is ConfigEntryState.NOT_LOADED
 
 
-async def test_cost_without_tariff_is_usage_only(
+async def test_cost_without_tariff_is_unavailable(
     recorder_mock, hass: HomeAssistant, enable_custom_integrations
 ):
-    """With no tariff for the meter, Cost (today) is the usage cost alone."""
+    """With no tariff for the meter, Cost (today) is unavailable.
+
+    Glowmarkt prices every half-hour at zero without a tariff, so a cost of
+    0.00 would look real but mean nothing.
+    """
     await hass.config.async_set_time_zone("Europe/London")
 
     class NoTariff(FakeResource):
@@ -265,9 +269,7 @@ async def test_cost_without_tariff_is_usage_only(
     cost_id = er.async_get(hass).async_get_entity_id(
         "sensor", DOMAIN, f"{CLASSIFIERS['electricity.consumption.cost']}_cost_today"
     )
-    cost = hass.states.get(cost_id)
-    assert cost.state == "0.01"
-    assert cost.attributes["standing_charge"] is None
+    assert hass.states.get(cost_id).state == "unavailable"
     issue_id = f"missing_tariff_{CLASSIFIERS['electricity.consumption']}"
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
     assert await hass.config_entries.async_unload(entry.entry_id)

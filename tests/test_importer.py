@@ -378,3 +378,37 @@ async def test_negative_usage_hours_are_floored_but_cost_is_not(london):
     assert sums == sorted(sums)
     cost_rows = await stored(hass, SPLIT_COST_STAT_ID)
     assert cost_rows[negative][0] == pytest.approx(-0.04)
+
+
+@pytest.mark.parametrize("has_tariff", [False, None])
+async def test_cost_waits_for_a_tariff(london, has_tariff):
+    """No cost rows while the meter has no tariff, or before it is known.
+
+    Without a tariff Glowmarkt prices every half-hour at zero. Once a tariff
+    is known, the next poll backfills the cost statistic in full.
+    """
+    hass = london
+    server = FakeGlowmarkt(units="pence")
+    fill(
+        server,
+        datetime(2026, 11, 11, tzinfo=UTC),
+        datetime(2026, 11, 12, tzinfo=UTC),
+        25.0,
+    )
+    tariff = {"known": has_tariff}
+    importer = HourlyStatisticsImporter(hass, object(), 72, 3)
+    importer.add_resource(
+        SimpleNamespace(id=RESOURCE_ID, classifier="electricity.consumption.cost"),
+        "Smart meter cost",
+        lambda: tariff["known"],
+    )
+
+    await run(importer, server)
+    assert not server.requests  # not even fetched
+    assert not await stored(hass, COST_STAT_ID)
+
+    tariff["known"] = True
+    await run(importer, server)
+    rows = await stored(hass, COST_STAT_ID)
+    assert min(rows) == datetime(2026, 11, 11, tzinfo=UTC)
+    assert rows[max(rows)][1] == pytest.approx(6.0)
