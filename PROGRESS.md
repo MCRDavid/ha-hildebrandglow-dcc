@@ -36,3 +36,9 @@ Fork-only file. See `docs/fork/fork-workflow.md` for how the fork is kept mergea
 - 2026-12-11: David chose not to open an introductory upstream issue; upstream PRs go straight to jonandel as small single-topic PRs, each after the live test on David's HA. David authorised auto-merging fork PRs from now on.
 - Fork installed on David's HA via HACS (custom repository, branch main) at 08:14. Repair issue shows for the electricity meter, no tariff errors logged, 30-day backfill wrote usage matching E.ON Next's figures exactly. Glowmarkt data currently ends 8 Dec 23:00.
 - Confirmed on David's install that without a tariff Glowmarkt's electricity cost is zero for every half-hour. Cost (today) is now unavailable while the meter has no tariff, and cost statistics wait until a tariff is known, then backfill. Tariff coordinator tracks `has_tariff` (unknown until first good read, unchanged by outages).
+
+## 2026-12-21
+
+- Merged dependabot PR #38 (pylint 4.2.0).
+- Release tidy-up for v1.7.0: README upgrade section renamed from 1.5.0 to 1.7.0, lifetime sensor API note corrected, the missing tariff repair now links to this fork's README (upstream's has no such section), and a tip for saving a time of use tariff in the Bright app.
+- Off-peak electricity cost: hourly cost statistics are Glowmarkt's own `.cost` readings, only converted from pence. Glowmarkt prices every half-hour at the flat day rate, so the integration is not dropping the off-peak rate. David has now entered time of use rates in Bright. A forced re-read of 10 days at 22:42 still returned flat costs; to be checked again once new readings are priced.
