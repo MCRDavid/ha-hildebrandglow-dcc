@@ -78,7 +78,7 @@ CATCHUP_TOLERANCE = timedelta(seconds=30)
 
 # Where the README explains what to do when a meter has no tariff.
 MISSING_TARIFF_URL = (
-    "https://github.com/jonandel/ha-hildebrandglow-dcc#no-tariff-in-the-bright-app"
+    "https://github.com/MCRDavid/ha-hildebrandglow-dcc#no-tariff-in-the-bright-app"
 )
 
 # Where Hildebrand announces Glowmarkt outages. They have no status page.

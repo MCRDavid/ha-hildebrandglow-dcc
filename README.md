@@ -80,7 +80,7 @@ If you change your Bright password, or Glowmarkt stops accepting the saved one, 
 
 Let HACS download the new version and restart Home Assistant. Settings and sensors are carried over, so there is normally no need to delete and re-add the integration. Only do that if the integration reports errors after the restart: delete the 'Hildebrand Glow (DCC)' hub from Settings > Devices & services, restart, then add the integration again.
 
-### Upgrading to 1.5.0
+### Upgrading to 1.7.0
 
 - **Cost (today) now includes the standing charge exactly once a day.** Before, it was included once a day in winter but twice during British Summer Time. The cost without the standing charge is in its `cost_without_standing_charge` attribute (see [Sensors](#sensors)).
 - New **hourly statistics** for the Energy dashboard. Switch the Energy dashboard to them and remove the *Usage (today)* and *Cost (today)* sensors from it, see [Hourly statistics](#hourly-statistics-energy-dashboard).
@@ -100,7 +100,7 @@ Once you've authenticated, the integration will automatically set up the followi
 
 The usage and cost sensors count from local midnight. They only show what has reached the DCC so far, which is often several hours behind; use the [hourly statistics](#hourly-statistics-energy-dashboard) for accurate history.
 
-Cost (Today) is worked out as the cost of today's half-hourly usage plus the standing charge from your tariff, added once per day. Before 1.5.0 it used Glow's daily totals, but those days run from midnight UTC, so during British Summer Time each local day spanned two of them and the standing charge was counted twice. If your meter has no tariff in Glow, Cost (Today) is unavailable and Home Assistant shows a repair (see [No tariff in the Bright app](#no-tariff-in-the-bright-app)).
+Cost (Today) is worked out as the cost of today's half-hourly usage plus the standing charge from your tariff, added once per day. Before 1.7.0 it used Glow's daily totals, but those days run from midnight UTC, so during British Summer Time each local day spanned two of them and the standing charge was counted twice. If your meter has no tariff in Glow, Cost (Today) is unavailable and Home Assistant shows a repair (see [No tariff in the Bright app](#no-tariff-in-the-bright-app)).
 
 *The standing charge and rate sensors are disabled by default as they are less commonly used. Before enabling them, check that the Bright app shows your tariff. If Glow has no tariff for the meter, or sends one without a rate or standing charge, these sensors show as unavailable.
 
@@ -122,7 +122,7 @@ For the Energy dashboard, use the [hourly statistics](#hourly-statistics-energy-
 - They start counting from the day before they are first added, so they will not match the reading on your meter.
 - Yesterday's figure keeps updating throughout today, so readings that reach the DCC late are still counted.
 - They are kept across restarts. If Home Assistant is offline, missed days are filled in for up to 7 days.
-- Each one makes one extra API call per data refresh.
+- They share the readings request that Usage (today) makes, so they add no extra API calls.
 
 If the data being shown is wrong, check the Bright app first. If it is also wrong there, you will need to contact your supplier and tell them to fix the data being provided to DCC Other Users, as Bright is one of these.
 
@@ -209,7 +209,7 @@ If Glow has no tariff for a meter, Home Assistant shows a repair under **Setting
 - Rate, Standing charge and Cost (Today) show as unavailable. Without a tariff Glow prices every half-hour at zero, so a cost of £0.00 would look real but mean nothing.
 - No cost statistics are imported for the Energy dashboard. Once a tariff appears, the cost history is backfilled like a first setup.
 
-To fix it, add your tariff in the Bright app. If the app does not save it, contact Hildebrand support, who can check the tariff on your account. The repair clears by itself the next time the integration reads a tariff (every 60 minutes by default, see the tariff refresh setting).
+To fix it, add your tariff in the Bright app. On a time of use tariff, one user found that the app would not save a base rate of 0p, but did save a tiny one such as 0.00000001p, and then accepted the time of use rates. If the app still does not save it, contact Hildebrand support, who can check the tariff on your account. The repair clears by itself the next time the integration reads a tariff (every 60 minutes by default, see the tariff refresh setting).
 
 If you get costs some other way, for example from your supplier's own integration, you can ignore the repair: choose **Ignore** on it and the integration carries on as before.
 
