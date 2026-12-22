@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import (
@@ -12,6 +12,7 @@ from pytest_homeassistant_custom_component.common import (
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
+from requests.exceptions import ConnectionError as RequestsConnectionError, HTTPError
 
 from custom_components.hildebrandglow_dcc import hourly_statistics, sensor
 from custom_components.hildebrandglow_dcc.const import (
@@ -44,7 +45,8 @@ class FakeResource:
         self.id = resource_id
         self.periods = []
 
-    def catchup(self):
+    @staticmethod
+    def catchup():
         """No-op."""
         return {}
 
@@ -56,7 +58,8 @@ class FakeResource:
             [t_from + timedelta(minutes=30), SimpleNamespace(value=0.5)],
         ]
 
-    def get_tariff(self):
+    @staticmethod
+    def get_tariff():
         """A flat tariff."""
         rates = SimpleNamespace(
             standing_charge=SimpleNamespace(value=44.71),
@@ -128,7 +131,7 @@ async def test_entities_keep_unique_ids(setup):
 
 async def test_daily_sensors_sum_half_hours_from_local_midnight(setup):
     """Usage/cost sum PT30M readings from local midnight; cost has last_reset."""
-    hass, entry, resources = setup
+    hass, _, resources = setup
     # Next scheduled refresh, now that the entities are listening.
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -153,7 +156,7 @@ async def test_daily_sensors_sum_half_hours_from_local_midnight(setup):
 
 async def test_statistics_imported_after_setup(setup):
     """The importer runs shortly after setup and writes all four statistics."""
-    hass, entry, _ = setup
+    hass, _, _ = setup
     async_fire_time_changed(
         hass,
         dt_util.utcnow() + timedelta(seconds=sensor.STATISTICS_FIRST_RUN_DELAY + 1),
@@ -214,3 +217,85 @@ async def test_unload(setup):
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.NOT_LOADED
+
+
+def fake_home(home_id, fetch_error=None):
+    """Return a virtual entity with all four resources, or one that fails."""
+    resources = [FakeResource(c, f"{home_id}-{c}") for c in CLASSIFIERS]
+
+    def get_resources():
+        if fetch_error:
+            raise fetch_error
+        return resources
+
+    return SimpleNamespace(id=home_id, name=home_id, get_resources=get_resources)
+
+
+async def add_sensors(hass, get_virtual_entities):
+    """Run the sensor platform setup; return its result and the new sensors."""
+    client = SimpleNamespace(
+        url="https://api.glowmarkt.com/api/v0-1/",
+        get_virtual_entities=get_virtual_entities,
+    )
+    entry = MockConfigEntry(domain=DOMAIN)
+    hass.data[DOMAIN] = {entry.entry_id: {"client": client}}
+    added = []
+    with (
+        patch.object(sensor, "_delayed_first_refresh", AsyncMock()) as refresh,
+        patch.object(sensor, "_schedule_statistics_import"),
+    ):
+        result = await sensor.async_setup_entry(hass, entry, added.extend)
+        await hass.async_block_till_done()
+    return result, added, refresh
+
+
+async def test_each_home_gets_its_own_sensors_and_coordinators(hass: HomeAssistant):
+    """Two homes: sensors in order, costs on their own meter, one refresh each."""
+    homes = [fake_home("home-1"), fake_home("home-2")]
+    result, added, refresh = await add_sensors(hass, lambda: homes)
+
+    assert result is True
+    assert [type(s).__name__ for s in added] == [
+        *["Usage", "Standing", "Rate"] * 2,
+        *["Cost"] * 2,
+    ] * 2
+    for cost in (s for s in added if isinstance(s, sensor.Cost)):
+        assert f"{cost.meter.resource.id}.cost" == cost.resource.id
+    for standing, rate in zip(added[1::8], added[2::8], strict=True):
+        assert standing.coordinator is rate.coordinator
+    # Per home: usage and tariff for two meters, plus two costs.
+    assert refresh.call_count == 12
+    assert len({id(s.coordinator) for s in added}) == 12
+
+
+FETCH_ERRORS = [
+    HTTPError("500", response=SimpleNamespace(status_code=500)),
+    RequestsConnectionError("offline"),
+    RuntimeError("Request failed"),
+]
+
+
+@pytest.mark.parametrize("error", FETCH_ERRORS, ids=lambda e: type(e).__name__)
+async def test_setup_stops_if_virtual_entities_fail(hass: HomeAssistant, error, caplog):
+    """No sensors are added, and the error is logged."""
+
+    def fail():
+        raise error
+
+    result, added, _ = await add_sensors(hass, fail)
+    assert result is False
+    assert not added
+    assert str(error) in caplog.text
+
+
+@pytest.mark.parametrize("error", FETCH_ERRORS, ids=lambda e: type(e).__name__)
+async def test_one_failing_home_does_not_stop_the_others(
+    hass: HomeAssistant, error, caplog
+):
+    """A home whose resources can't be read is skipped and logged."""
+    homes = [fake_home("home-1", error), fake_home("home-2")]
+    result, added, _ = await add_sensors(hass, lambda: homes)
+    assert result is True
+    assert len(added) == 8
+    assert {s.virtual_entity.id for s in added} == {"home-2"}
+    assert str(error) in caplog.text

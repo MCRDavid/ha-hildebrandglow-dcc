@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
+from typing import Any
 
 import requests
 from requests.exceptions import ConnectionError, HTTPError, Timeout
@@ -47,6 +48,9 @@ _LOGGER = logging.getLogger(__name__)
 # Delay before the first hourly statistics import, so it doesn't run at the same
 # time as the first daily and tariff refreshes.
 STATISTICS_FIRST_RUN_DELAY = 60
+
+# Resources that are a meter, each with a matching "<classifier>.cost" resource.
+METER_CLASSIFIERS = ("electricity.consumption", "gas.consumption")
 
 
 @dataclass
@@ -507,6 +511,115 @@ def _schedule_statistics_import(
     )
 
 
+# --- SETUP HELPERS ---
+
+
+async def _async_fetch(hass: HomeAssistant, fetch: Callable[[], Any], what: str) -> Any:
+    """Return what Glowmarkt sends, or None (logged) if the request failed."""
+    _LOGGER.debug("Fetching %s from API...", what)
+    try:
+        result = await hass.async_add_executor_job(fetch)
+    except HTTPError as ex:
+        _LOGGER.error(
+            "HTTP Error fetching %s: Status Code %s - %s",
+            what,
+            ex.response.status_code,
+            ex,
+        )
+    except (Timeout, ConnectionError) as ex:
+        _LOGGER.error("Failed to get %s: %s", what, ex)
+    except Exception as ex:
+        _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
+    else:
+        _LOGGER.debug("Successfully fetched %s", what)
+        return result
+    return None
+
+
+def _shared_coordinator(
+    hass: HomeAssistant,
+    coordinators: dict[str, DataUpdateCoordinator],
+    factory: Callable[..., DataUpdateCoordinator],
+    resource,
+    interval: int,
+) -> DataUpdateCoordinator:
+    """Return the coordinator for a resource type, creating it on first use."""
+    if resource.classifier not in coordinators:
+        coordinator = factory(hass, resource, interval)
+        coordinators[resource.classifier] = coordinator
+        # Schedule delayed first refresh instead of immediate call
+        hass.async_create_task(_delayed_first_refresh(coordinator, 5))
+    return coordinators[resource.classifier]
+
+
+def _virtual_entity_sensors(
+    hass: HomeAssistant,
+    virtual_entity,
+    resources,
+    options: dict[str, Any],
+    meters: dict[str, Usage],
+) -> list[SensorEntity]:
+    """Create the sensors for one virtual entity's resources.
+
+    Usage sensors are added to ``meters`` first, so that each cost sensor can
+    then be put on the same device as its meter.
+    """
+    daily: dict[str, DataUpdateCoordinator] = {}
+    tariffs: dict[str, DataUpdateCoordinator] = {}
+    # Get the daily and tariff intervals from the stored data, with a fallback default.
+    daily_interval = options.get(CONF_DAILY_INTERVAL, 15)
+    tariff_interval = options.get(CONF_TARIFF_INTERVAL, 60)
+    entities: list[SensorEntity] = []
+
+    for resource in resources:
+        if resource.classifier not in METER_CLASSIFIERS:
+            continue
+        coordinator = _shared_coordinator(
+            hass, daily, DataCoordinator, resource, daily_interval
+        )
+        usage = Usage(coordinator, resource, virtual_entity)
+        meters[resource.classifier] = usage
+        coordinator = _shared_coordinator(
+            hass, tariffs, TariffCoordinator, resource, tariff_interval
+        )
+        standing = Standing(coordinator, resource, virtual_entity)
+        rate = Rate(coordinator, resource, virtual_entity)
+        entities += [usage, standing, rate]
+        _LOGGER.debug(
+            "Added Usage, Standing and Rate sensors for %s", resource.classifier
+        )
+
+    for resource in resources:
+        meter_classifier = resource.classifier.removesuffix(".cost")
+        if (
+            meter_classifier == resource.classifier
+            or meter_classifier not in METER_CLASSIFIERS
+        ):
+            continue
+        coordinator = _shared_coordinator(
+            hass, daily, DataCoordinator, resource, daily_interval
+        )
+        cost = Cost(coordinator, resource, virtual_entity)
+        cost.meter = meters[meter_classifier]
+        entities.append(cost)
+        _LOGGER.debug("Added Cost sensor for %s", resource.classifier)
+
+    return entities
+
+
+def _add_statistics(
+    importer: HourlyStatisticsImporter, virtual_entity, resources
+) -> None:
+    """Register a virtual entity's resources for the hourly statistics import."""
+    for resource in resources:
+        _LOGGER.debug("Processing resource with classifier: %s", resource.classifier)
+        if resource.classifier in STATISTICS_CLASSIFIERS:
+            kind = "cost" if resource.classifier.endswith(".cost") else "usage"
+            importer.add_resource(
+                resource, f"{device_name(resource, virtual_entity)} {kind}"
+            )
+
+
 # --- ASYNC SETUP ENTRY FUNCTION ---
 
 
@@ -515,164 +628,34 @@ async def async_setup_entry(
 ) -> bool:
     """Set up the sensor platform."""
     _LOGGER.debug("Starting async_setup_entry in sensor platform.")
-    entities: list = []
-    meters: dict = {}
-    daily_coordinators: dict[str, DataCoordinator] = {}
-    tariff_coordinators: dict[str, TariffCoordinator] = {}
-
-    glowmarkt = hass.data[DOMAIN][entry.entry_id]["client"]
-    # Get the daily and tariff intervals from the stored data, with a fallback default.
-    daily_interval = hass.data[DOMAIN][entry.entry_id].get(CONF_DAILY_INTERVAL, 15)
-    tariff_interval = hass.data[DOMAIN][entry.entry_id].get(CONF_TARIFF_INTERVAL, 60)
+    options = hass.data[DOMAIN][entry.entry_id]
+    glowmarkt = options["client"]
     importer = HourlyStatisticsImporter(
         hass,
         glowmarkt,
-        lookback_hours=hass.data[DOMAIN][entry.entry_id].get(
-            CONF_LOOKBACK_HOURS, DEFAULT_LOOKBACK_HOURS
-        ),
-        backfill_days=hass.data[DOMAIN][entry.entry_id].get(
-            CONF_BACKFILL_DAYS, DEFAULT_BACKFILL_DAYS
-        ),
+        lookback_hours=options.get(CONF_LOOKBACK_HOURS, DEFAULT_LOOKBACK_HOURS),
+        backfill_days=options.get(CONF_BACKFILL_DAYS, DEFAULT_BACKFILL_DAYS),
     )
 
-    virtual_entities: dict = {}
-    try:
-        _LOGGER.debug("Fetching virtual entities from API...")
-        virtual_entities = await hass.async_add_executor_job(
-            glowmarkt.get_virtual_entities
-        )
-        _LOGGER.debug("Successful GET to %svirtualentity", glowmarkt.url)
-    except HTTPError as ex:
-        _LOGGER.error(
-            "HTTP Error fetching virtual entities: Status Code %s - %s",
-            ex.response.status_code,
-            ex,
-        )
-        return False
-    except (Timeout, ConnectionError) as ex:
-        _LOGGER.error("Failed to get virtual entities: %s", ex)
-        return False
-    except Exception as ex:
-        _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
+    virtual_entities = await _async_fetch(
+        hass, glowmarkt.get_virtual_entities, "virtual entities"
+    )
+    if virtual_entities is None:
         return False
 
+    entities: list[SensorEntity] = []
+    meters: dict[str, Usage] = {}
     for virtual_entity in virtual_entities:
         _LOGGER.debug("Found virtual entity: %s", virtual_entity.name)
-        resources: dict = {}
-        try:
-            _LOGGER.debug(
-                "Fetching resources for virtual entity %s...", virtual_entity.name
-            )
-            resources = await hass.async_add_executor_job(virtual_entity.get_resources)
-            _LOGGER.debug(
-                "Successful GET to %svirtualentity/%s/resources",
-                glowmarkt.url,
-                virtual_entity.id,
-            )
-        except HTTPError as ex:
-            _LOGGER.error(
-                "HTTP Error fetching resources for %s: Status Code %s - %s",
-                virtual_entity.name,
-                ex.response.status_code,
-                ex,
-            )
+        resources = await _async_fetch(
+            hass, virtual_entity.get_resources, f"resources for {virtual_entity.name}"
+        )
+        if resources is None:
             continue
-        except (Timeout, ConnectionError) as ex:
-            _LOGGER.error("Failed to get resources: %s", ex)
-            continue
-        except Exception as ex:
-            _LOGGER.exception("Unexpected exception: %s. Please open an issue", ex)
-            continue
-
-        for resource in resources:
-            _LOGGER.debug(
-                "Processing resource with classifier: %s", resource.classifier
-            )
-            if resource.classifier in STATISTICS_CLASSIFIERS:
-                kind = "cost" if resource.classifier.endswith(".cost") else "usage"
-                importer.add_resource(
-                    resource, f"{device_name(resource, virtual_entity)} {kind}"
-                )
-            if resource.classifier in ["electricity.consumption", "gas.consumption"]:
-                coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
-                if coordinator_key not in daily_coordinators:
-                    daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
-                    )
-                    # Schedule delayed first refresh instead of immediate call
-                    hass.async_create_task(
-                        _delayed_first_refresh(daily_coordinators[coordinator_key], 5)
-                    )
-
-                usage_sensor = Usage(
-                    daily_coordinators[coordinator_key], resource, virtual_entity
-                )
-                entities.append(usage_sensor)
-                meters[resource.classifier] = usage_sensor
-                _LOGGER.debug(
-                    "Added Usage sensor to list for entity %s", resource.classifier
-                )
-
-                if coordinator_key not in tariff_coordinators:
-                    tariff_coordinators[coordinator_key] = TariffCoordinator(
-                        hass, resource, tariff_interval
-                    )
-                    # Schedule delayed first refresh instead of immediate call
-                    hass.async_create_task(
-                        _delayed_first_refresh(tariff_coordinators[coordinator_key], 5)
-                    )
-
-                standing_sensor = Standing(
-                    tariff_coordinators[coordinator_key], resource, virtual_entity
-                )
-                entities.append(standing_sensor)
-                _LOGGER.debug(
-                    "Added Standing sensor to list for entity %s", resource.classifier
-                )
-
-                rate_sensor = Rate(
-                    tariff_coordinators[coordinator_key], resource, virtual_entity
-                )
-                entities.append(rate_sensor)
-                _LOGGER.debug(
-                    "Added Rate sensor to list for entity %s", resource.classifier
-                )
-
-        for resource in resources:
-            if resource.classifier == "gas.consumption.cost":
-                coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
-                if coordinator_key not in daily_coordinators:
-                    daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
-                    )
-                    # Schedule delayed first refresh instead of immediate call
-                    hass.async_create_task(
-                        _delayed_first_refresh(daily_coordinators[coordinator_key], 5)
-                    )
-
-                cost_sensor = Cost(
-                    daily_coordinators[coordinator_key], resource, virtual_entity
-                )
-                cost_sensor.meter = meters["gas.consumption"]
-                entities.append(cost_sensor)
-                _LOGGER.debug("Added Gas Cost sensor to list.")
-            elif resource.classifier == "electricity.consumption.cost":
-                coordinator_key = f"{virtual_entity.id}_{resource.classifier}"
-                if coordinator_key not in daily_coordinators:
-                    daily_coordinators[coordinator_key] = DataCoordinator(
-                        hass, resource, daily_interval
-                    )
-                    # Schedule delayed first refresh instead of immediate call
-                    hass.async_create_task(
-                        _delayed_first_refresh(daily_coordinators[coordinator_key], 5)
-                    )
-
-                cost_sensor = Cost(
-                    daily_coordinators[coordinator_key], resource, virtual_entity
-                )
-                cost_sensor.meter = meters["electricity.consumption"]
-                entities.append(cost_sensor)
-                _LOGGER.debug("Added Electricity Cost sensor to list.")
+        _add_statistics(importer, virtual_entity, resources)
+        entities += _virtual_entity_sensors(
+            hass, virtual_entity, resources, options, meters
+        )
 
     _LOGGER.debug("Calling async_add_entities with %s entities", len(entities))
     async_add_entities(entities)
