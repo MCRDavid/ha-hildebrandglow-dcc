@@ -213,6 +213,14 @@ To fix it, add your tariff in the Bright app. On a time of use tariff, one user 
 
 If you get costs some other way, for example from your supplier's own integration, you can ignore the repair: choose **Ignore** on it and the integration carries on as before.
 
+### Time of use (off-peak) tariffs
+
+Once your off-peak rates are set in the Bright app, Glow prices each half-hour at the rate for that time, and the cost statistics use those prices. On one two-rate tariff:
+
+- The new rates took effect from the day they were entered. Earlier days kept the old flat rate.
+- The off-peak costs showed in Home Assistant about a day and a half later, when that day's readings arrived.
+- The Rate sensor switched between the two rates by itself. It follows the tariff refresh, so with the default setting it can change up to an hour late. The costs do not depend on it.
+
 ## Debugging
 
 To debug the integration, add the following to your `configuration.yaml`, and if you want to see the debug information as the Integration is setup, you will need to add this BEFORE clicking 'add integration'.

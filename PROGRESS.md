@@ -42,3 +42,8 @@ Fork-only file. See `docs/fork/fork-workflow.md` for how the fork is kept mergea
 - Merged dependabot PR #38 (pylint 4.2.0).
 - Release tidy-up for v1.7.0: README upgrade section renamed from 1.5.0 to 1.7.0, lifetime sensor API note corrected, the missing tariff repair now links to this fork's README (upstream's has no such section), and a tip for saving a time of use tariff in the Bright app.
 - Off-peak electricity cost: hourly cost statistics are Glowmarkt's own `.cost` readings, only converted from pence. Glowmarkt prices every half-hour at the flat day rate, so the integration is not dropping the off-peak rate. David has now entered time of use rates in Bright. A forced re-read of 10 days at 22:42 still returned flat costs; to be checked again once new readings are priced.
+
+## 2026-12-24
+
+- Off-peak costs confirmed on David's install, with no code change: Glowmarkt prices 21 and 22 December at 6.5p from 00:00 to 06:00 and 34.49p otherwise, matching E.ON hour by hour. 13 to 20 December stayed at the flat rate when re-read, so past days were not repriced. The Rate sensor switched to 0.065 at 00:17 and back at 06:17. README section "Time of use (off-peak) tariffs" added.
+- Glowmarkt answered readings requests with HTTP 500 overnight on 22 and 23 December until about 09:00. Statistics filled in afterwards.
